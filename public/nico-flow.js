@@ -8,6 +8,19 @@ import { startNeural, voiceLevels } from './neural-viz.js';
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 // Limpa vícios de fala, aplica comandos de pontuação ditados e organiza em texto corrido ou lista de tópicos (0 ms, sem gastar cota).
+export function formatPromptDraft(raw) {
+  const source = String(raw ?? '').trim().replace(/^(?:isso é um prompt|monte um prompt|em formato de prompt)\s*[:,.–-]?\s*/i, '');
+  if (!source) return '';
+  const sections = new Map([['objetivo', []], ['contexto', []], ['materiais', []], ['restrições', []], ['critérios de aceite', []]]);
+  const pieces = source.split(/(?:^|[\n.;]\s*|\s+)(objetivo|contexto|materiais|restriç[õo]es|crit[eé]rios de aceite)\s*(?::|dois pontos)\s*/i);
+  if (pieces[0].trim()) sections.get('objetivo').push(pieces[0].trim());
+  for (let i = 1; i < pieces.length; i += 2) {
+    const key = pieces[i].toLowerCase().replace('restriçoes', 'restrições').replace('criterios', 'critérios');
+    if (pieces[i + 1]?.trim()) sections.get(key)?.push(pieces[i + 1].trim());
+  }
+  return [...sections].map(([key, lines]) => `## ${key[0].toUpperCase() + key.slice(1)}\n${lines.join('\n') || '[A definir]'}`).join('\n\n');
+}
+
 export function organizeSpeechText(raw, { format = 'text' } = {}) {
   let s = String(raw ?? '').trim();
   if (!s) return '';

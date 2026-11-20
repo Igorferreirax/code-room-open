@@ -627,7 +627,7 @@ export class Assistant {
   async status() {
     await this.#sync(); const manual = loadManual(this.root);
     if (this.s.briefedAt && manual.hash && this.s.manualHash !== manual.hash) this.#save({ manualHash: manual.hash });   // manual novo: o Nico já usa em cada resposta; atualiza em silêncio, sem pedir para se apresentar de novo
-    const s = this.s, w = await this.worldFn();
+    const s = this.s, w = await this.worldFn({ includeSkills: false });
     const taskOf = id => id ? this.store.get('tasks', id) : null, pt = taskOf(s.pending?.taskId), bt = taskOf(s.briefing?.taskId);
     return {
       manual: { available: !manual.missing, hash: manual.hash }, briefed: !!s.briefedAt, stale: !!s.briefedAt && !!manual.hash && s.manualHash !== manual.hash,
@@ -719,7 +719,7 @@ export class Assistant {
   }
 
   // ---------- ações do usuário ----------
-  async #pickProvider(preferred) { const w = await this.worldFn(), p = chooseProvider(preferred || this.s.provider, w.connected); if (!p) throw new Error('Nenhuma IA instalada. Instale e conecte uma (menu do usuário › Guia de boas-vindas).'); return p; }
+  async #pickProvider(preferred) { const w = await this.worldFn({ includeSkills: false }), p = chooseProvider(preferred || this.s.provider, w.connected); if (!p) throw new Error('Nenhuma IA instalada. Instale e conecte uma (menu do usuário › Guia de boas-vindas).'); return p; }
   async brief({ provider } = {}) {
     await this.#sync(); if (this.s.briefing) throw new Error('A apresentação já está em andamento.');
     const manual = loadManual(this.root); if (manual.missing) throw new Error('O manual (docs/ASSISTENTE.md) não foi encontrado nesta instalação.');
@@ -750,11 +750,11 @@ export class Assistant {
         this.#save({ ...extraSave, messages: [...(s.messages || []), { id: randomUUID(), role: 'user', text: q, at, context }, { id: randomUUID(), role: 'assistant', text: reply, at, local: true, actions: [] }], error: null });
         return this.status();
       }
-      const w0 = await this.worldFn(), al = proactiveAlerts(w0).filter(a => !(s.dismissedAlerts || []).includes(a.id)), reply = /^\/celular\s*$/i.test(q) && this.phoneHelp ? await this.phoneHelp().catch(e => 'Não consegui ler a rede agora: ' + e.message) : localCommand(q, w0, al);
+      const w0 = await this.worldFn({ includeSkills: false }), al = proactiveAlerts(w0).filter(a => !(s.dismissedAlerts || []).includes(a.id)), reply = /^\/celular\s*$/i.test(q) && this.phoneHelp ? await this.phoneHelp().catch(e => 'Não consegui ler a rede agora: ' + e.message) : localCommand(q, w0, al);
       if (reply) { if (!s.pending) s = this.#activateProjectThread(scopeId); const at = new Date(this.now()).toISOString(), context = { ...(scopeId ? { projectId: scopeId } : {}), project: focusProject?.name || '', screen: !!screenLine(screen).trim(), obsidianNotes: 0 }; this.#save({ messages: [...(s.messages || []), { id: randomUUID(), role: 'user', text: q, at, context }, { id: randomUUID(), role: 'assistant', text: reply, at, local: true, actions: [] }], error: null }); return this.status(); } }
     if (!s.briefedAt) throw new Error('Antes, apresente o Code Room à sua IA (botão “Apresentar”).'); if (s.pending) throw new Error('Aguarde a resposta anterior.');
     s = this.#activateProjectThread(scopeId);
-    const w = await this.worldFn(), manual = loadManual(this.root), pilot = s.autonomy !== 'ask' && focusProject?.area !== 'Financeiro' && !(extraDir && readOnly);   // Piloto é o padrão; projeto Financeiro em foco responde em consulta (sem ferramentas externas)   // "Só ver" uma pasta: esta resposta roda sem Piloto, só leitura
+    const w = await this.worldFn(), manual = loadManual(this.root), pilot = s.autonomy !== 'ask' && focusProject?.area !== 'Financeiro' && !readOnly;
     // O Antigravity não lista nem move arquivos fora do projeto (nega a ferramenta sem ter quem aprove). Com pasta extra, Claude ou Codex respondem esta pergunta se estiverem conectados.
     let p = await this.#pickProvider(s.provider), switchedFrom = null;
     if (extraDir && p === 'agy') { const alt = ['claude', 'codex'].find(x => new Set(w.connected || []).has(x)); if (alt) { switchedFrom = p; p = alt; } }
@@ -842,7 +842,7 @@ export class Assistant {
   }
   // IA, modelo e esforço do Nico (seletor no topo do chat). Modelo e esforço ficam guardados por IA; vazio = padrão da conta.
   async setProvider(p, { model, effort, unrestricted } = {}) {
-    if (!validProvider(p)) throw new Error('IA inválida.'); const w = await this.worldFn(); if (!w.connected.has(p)) throw new Error('Essa IA não está instalada.');
+    if (!validProvider(p)) throw new Error('IA inválida.'); const w = await this.worldFn({ includeSkills: false }); if (!w.connected.has(p)) throw new Error('Essa IA não está instalada.');
     const patch = { provider: p };
     if (model !== undefined) patch.models = { ...(this.s.models || {}), [p]: cleanModel(model ?? '') };
     if (effort !== undefined) patch.efforts = { ...(this.s.efforts || {}), [p]: cleanEffort(p, effort ?? '') };

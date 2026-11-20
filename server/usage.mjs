@@ -10,7 +10,7 @@ const iso = sec => new Date(sec * 1000).toISOString();
 const win = (id, label, usedPercent, resetsAtSec) => ({ id, label, usedPercent, resetsAt: Number.isFinite(resetsAtSec) ? iso(resetsAtSec) : null });
 
 function newestRollouts(limit = 4) {
-  const root = join(homedir(), '.codex', 'sessions'), files = [];
+  const root = join(process.env.CODEX_HOME || join(homedir(), '.codex'), 'sessions'), files = [];   // CODEX_HOME: a mesma variável do próprio Codex
   const walk = (dir, depth) => {
     let entries; try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return; }
     for (const e of entries) {

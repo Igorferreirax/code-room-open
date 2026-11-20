@@ -33,12 +33,12 @@ const actionCard = (m, a) => {
   const id = `${m.id}:${a.idx}`;
   const state = a.status === 'applied' ? `<p class="as-done" role="status">✔ ${a.auto ? 'Aplicado no Modo Piloto: ' : ''}${esc(a.result || 'Feito.')}</p>${a.type === 'criar_equipe' ? `<div class="as-team-next"><p class="small">Quer ajuda para conectar a equipe?</p><button type="button" class="btn outline sm" data-act="asst-team-help">Sim, preparar um fluxo</button></div>` : ''}` : a.status === 'dismissed' ? '<p class="small muted">Descartada.</p>' : '';
   const body = a.status !== 'pending' ? '' : a.valid
-    ? `<div class="btn-row"><button type="button" class="btn sm" data-act="asst-apply" data-id="${esc(id)}">${actVerb(a.type)}</button><button type="button" class="btn ghost sm" data-act="asst-dismiss" data-id="${esc(id)}">Descartar</button></div>`
+    ? `${a.desktopOnly ? '<p class="small muted">Aprove esta ação no computador.</p>' : ''}<div class="btn-row">${a.desktopOnly ? '' : `<button type="button" class="btn sm" data-act="asst-apply" data-id="${esc(id)}">${actVerb(a.type)}</button>`}<button type="button" class="btn ghost sm" data-act="asst-dismiss" data-id="${esc(id)}">Descartar</button></div>`
     : `<p class="upd-err small" role="alert">Não dá para fazer: ${esc(a.error || 'ação inválida')}</p><div class="btn-row"><button type="button" class="btn ghost sm" data-act="asst-dismiss" data-id="${esc(id)}">Descartar</button></div>`;
   return `<div class="as-card ${a.valid ? '' : 'bad'}"><b>${a.valid ? 'Proposta' : 'Proposta com problema'}</b><p>${esc(a.summary || '')}</p>${a.detail ? `<details class="as-detail"><summary>Ver o texto completo</summary><pre class="as-code">${esc(a.detail)}</pre></details>` : ''}${state}${body}</div>`;
 };
 
-const allBar = m => { const p = (m.actions || []).filter(a => a.status === 'pending'); return p.length >= 2 ? `<div class="btn-row as-all"><button type="button" class="btn sm" data-act="asst-apply-all" data-id="${esc(m.id)}">Aprovar tudo, na ordem (${p.length})</button></div>` : ''; };
+const allBar = m => { const p = (m.actions || []).filter(a => a.status === 'pending'); return p.length >= 2 && !p.some(a => a.desktopOnly) ? `<div class="btn-row as-all"><button type="button" class="btn sm" data-act="asst-apply-all" data-id="${esc(m.id)}">Aprovar tudo, na ordem (${p.length})</button></div>` : ''; };
 const thumbsHtml = m => {
   const list = (m.thumbs || []).filter(t => /^\/de?\//.test(String(t?.url || '')));
   if (!list.length) return '';
@@ -127,6 +127,12 @@ export function waitHtml(a) {
 export function assistantHtml(a) {
   if (!a) return '<p class="muted">Carregando…</p>';
   const conn = a.connected || [];
+  if (a.mobile) {
+    const msgs = a.messages || [];
+    const ready = a.briefed && conn.length > 0;
+    const intro = !ready ? '<p class="muted">Conecte uma IA e prepare o Nico no computador. Aqui, você já pode pedir <b>/status</b> ou <b>/pendências</b>.</p>' : msgs.length ? '' : '<p class="muted">Peça ao Nico um resumo do projeto ou ajuda com sua próxima tarefa.</p>';
+    return `<div class="as-log" id="asst-log" role="log" aria-live="polite">${intro}${msgs.map(message).join('')}${outboxHtml(a.outbox)}<div id="asst-wait-slot"></div></div>`;
+  }
   if (!conn.length) return `${(a.messages || []).length ? `<div class="as-log" id="asst-log" role="log" aria-live="polite">${a.messages.map(message).join('')}</div>` : ''}<p>Nenhuma IA instalada ainda. Instale e conecte uma (Codex, Claude Code ou Gemini) em <button type="button" class="linkbtn" data-nav="connections">Conexões</button> e volte aqui.</p>`;
   if (!a.manual?.available) return '<p class="upd-err" role="alert">O manual do Assistente (docs/ASSISTENTE.md) não foi encontrado nesta instalação.</p>';
   const provSel = `<label class="f small">Qual IA responde<select id="asst-provider" data-asst-provider>${conn.map(p => `<option value="${esc(p)}" ${p === a.provider ? 'selected' : ''}>${esc(provName(a, p))}</option>`).join('')}</select></label>`;

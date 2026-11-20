@@ -10,6 +10,15 @@ from playwright.sync_api import sync_playwright
 from _servico import Servico
 
 fails, passes = [], 0
+def formato(pg, kind):
+    """Abre o menu ••• e clica no formato. Se a tela atualizar e fechar o menu no meio do caminho, abre de novo."""
+    btn = pg.locator(f'[data-act=draft-format][data-id={kind}]')
+    for _ in range(4):
+        if not btn.is_visible(): pg.click('.nico-tools > summary')
+        try: btn.click(timeout=3000); return
+        except Exception: pg.wait_for_timeout(200)
+    btn.click()
+
 def check(name, ok, extra=''):
     global passes
     if ok: passes += 1
@@ -52,17 +61,19 @@ with Servico(falsos=['claude.exe']) as servico:
         pg.wait_for_selector('.as-out.sending', timeout=3000); dt = time.time() - t0
         check('Enter: a mensagem aparece na hora com “Enviando…” (antes do servidor responder)', dt < 1.0 and 'Enviando' in pg.inner_text('.as-out.sending') and len(held) == 1, round(dt, 2))
         check('a barra esvazia ao enviar (o texto está na bolha)', pg.input_value('#mission') == '')
+        pg.fill('#mission', 'rascunho antes da confirmação')
         # o servidor aceita: a bolha "a caminho" some e a mensagem fica na conversa
         mode['ask'] = 'ok'; r = held.pop(); body = json.loads(r.request.post_data or '{}')
         S['messages'] = S['messages'] + [{'id': 'u1', 'role': 'user', 'text': body['text'], 'at': now_iso()}]
         S['pending'] = {'kind': 'ask', 'status': 'queued', 'since': now_iso(), 'phase': 'queued', 'waitReason': 'Limite de 1 tarefa(s) ao mesmo tempo: esperando “Render” (Editor) terminar.', 'timing': {}}
         r.fulfill(status=200, content_type='application/json', body=json.dumps(S)); pg.wait_for_timeout(500)
         check('aceita: some o “Enviando…” e a mensagem fica na conversa', pg.locator('.as-out').count() == 0 and 'Monte uma equipe de vídeo' in pg.inner_text('#asst-log'))
+        check('o envio preserva o rascunho escrito antes de a API responder', pg.input_value('#mission') == 'rascunho antes da confirmação')
         check('andamento: “Na fila” com o motivo real', 'Na fila' in pg.inner_text('#asst-wait-slot') and 'esperando “Render”' in pg.inner_text('#asst-wait-slot'), pg.inner_text('#asst-wait-slot')[:200])
         check('há “Cancelar resposta” e o Enviar fica desligado', pg.locator('#asst-wait-slot [data-act=asst-cancel]').inner_text().strip() == 'Cancelar resposta' and pg.eval_on_selector('#send', 'b => b.disabled') is True, (pg.locator('#asst-wait-slot [data-act=asst-cancel]').count(), pg.eval_on_selector('#send', 'b => [b.disabled, b.className]')))
 
         # 2) rascunho enquanto responde: o campo aceita texto, foco e texto continuam com as atualizações
-        pg.click('#mission'); pg.keyboard.type('rascunho da próxima')
+        pg.fill('#mission', 'rascunho da próxima')
         pg.evaluate("document.getElementById('asst-log').dataset.marca = '1'")
         for ph, extra in [('starting', {}), ('approval', {}), ('responding', {'partial': 'Primeira parte da resposta…', 'timing': {'cliStartMs': 2100, 'firstChunkMs': 5300}})]:
             S['pending'] = {**S['pending'], 'phase': ph, 'status': 'running', 'waitReason': '', **extra}
@@ -90,6 +101,15 @@ with Servico(falsos=['claude.exe']) as servico:
         mode['ask'] = 'fail'; pg.fill('#mission', 'Texto para editar'); pg.keyboard.press('Enter'); pg.wait_for_selector('.as-out.failed', timeout=4000)
         pg.click('.as-out.failed [data-act=asst-out-edit]'); pg.wait_for_timeout(300)
         check('Voltar para a barra devolve o texto para editar', pg.input_value('#mission').startswith('Texto para editar') and pg.locator('.as-out').count() == 0)
+        pg.fill('#mission', 'Primeiro abertura; segundo legenda')
+        formato(pg, 'list')
+        check('Montar lista formata o rascunho sem enviar', pg.input_value('#mission') == '- Abertura\n- Legenda' and pg.locator('.as-out').count() == 0)
+        formato(pg, 'undo')
+        check('Desfazer formato recupera o texto original', pg.input_value('#mission') == 'Primeiro abertura; segundo legenda')
+        pg.fill('#mission', 'Objetivo: editar o reel. Contexto: estreia do canal')
+        formato(pg, 'prompt')
+        prompt = pg.input_value('#mission')
+        check('Montar prompt preserva o conteúdo e sinaliza lacunas', '## Objetivo\neditar o reel' in prompt and '## Contexto\nestreia do canal' in prompt and '[A definir]' in prompt)
         check('sem erro de console', not errs, errs[:3])
         browser.close()
 

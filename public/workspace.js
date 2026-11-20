@@ -12,9 +12,11 @@ export const LIMITS = { nicoMin: 320, nicoMax: 640, bdMin: 360, mainMin: 480, ma
 
 // Larguras efetivas para a tela atual: respeita o mínimo da página e, se não couber, a prévia vai para o centro.
 export function fit(st, { width, rail = 68, browserOpen = false, chatOpen = false }) {
-  // nico: 'dock' (sempre encaixado), 'float' (sempre flutuante) ou 'auto' (encaixa quando o Navegador está aberto, para não cobri-lo).
-  const avail = Math.max(0, width - rail), dock = (st.nico === 'dock' || (st.nico === 'auto' && browserOpen)) && chatOpen && width >= LIMITS.wide;
-  const nico = dock ? Math.round(Math.min(Math.max(st.nicoW || DEFAULTS.nicoW, LIMITS.nicoMin), Math.min(LIMITS.nicoMax, avail * 0.45))) : 0;
+  // nico: 'dock' (sempre encaixado), 'float' (sempre flutuante) ou 'auto': encaixa ao lado sempre que a tela é larga e a página
+  // ainda cabe ao lado dele (aberto por cima, ele cobria o Início e o botão de enviar); em tela estreita continua flutuando.
+  const avail = Math.max(0, width - rail), nicoW = Math.round(Math.min(Math.max(st.nicoW || DEFAULTS.nicoW, LIMITS.nicoMin), Math.min(LIMITS.nicoMax, avail * 0.45)));
+  const dock = (st.nico === 'dock' || (st.nico === 'auto' && (browserOpen || avail - nicoW >= LIMITS.mainMin))) && chatOpen && width >= LIMITS.wide;
+  const nico = dock ? nicoW : 0;
   let center = browserOpen && st.center === 'browser', bd = 0;
   if (browserOpen && !center && width >= LIMITS.wide) {
     const room = avail - nico - (st.focus ? LIMITS.mainMinFocus : LIMITS.mainMin);

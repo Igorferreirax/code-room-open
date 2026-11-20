@@ -37,6 +37,43 @@ export function createBrowserManager({ api, getCtx, notify, onStateChange = () =
   let projectPreview = null, localPorts = [], loadingInfo = false, lastProjectLoaded = null;
 
   const activeTab = () => tabs.find(t => t.id === activeId) || tabs[0];
+  const projectId = () => getCtx?.()?.project || '';
+  const reviewKey = () => 'cr.preview-review.' + projectId();
+  function savedReview() {
+    if (!projectId()) return null;
+    try { return JSON.parse(localStorage.getItem(reviewKey()) || 'null'); } catch { return null; }
+  }
+  function previewReference(tab) {
+    const match = /^\/live\/([^/]+)\/[^/]+\/(.*)$/.exec(tab?.url || '');
+    if (match?.[1] === projectId()) return { page: match[2].split(/[?#]/)[0] || 'index.html' };
+    const proxy = /^\/lp\/(\d{4,5})\/[^/]+(\/[^?#]*)/.exec(tab?.url || '');
+    if (proxy) return { address: `http://127.0.0.1:${proxy[1]}${proxy[2]}` };
+    try {
+      const url = new URL(tab?.orig || '');
+      if (!['localhost', '127.0.0.1'].includes(url.hostname) || !url.port || Number(url.port) === Number(location.port)) return null;
+      return { address: url.origin + url.pathname };
+    } catch { return null; }
+  }
+  function reviewFields(form) {
+    return { scene: form.elements.scene.value.trim(), time: form.elements.time.value.trim(), region: form.elements.region.value.trim() };
+  }
+  async function restoreReview() {
+    const saved = savedReview(), pid = projectId();
+    if (!saved) return;
+    let url = saved.address;
+    if (saved.page) {
+      const info = await api(`projects/${encodeURIComponent(pid)}/preview-info`).catch(() => null);
+      if (pid !== projectId()) return;
+      url = info?.baseUrl ? `${info.baseUrl}/${saved.page}` : '';
+    }
+    if (!url) return notify('Não foi possível reabrir a prévia deste projeto.', true);
+    await openUrl(url, { viewport: saved.viewport });
+    if (pid !== projectId()) return;
+    tweakOpen = true; mountAll();
+    const form = document.querySelector('#browser-dock .bd-tweak');
+    if (form) for (const field of ['scene', 'time', 'region']) form.elements[field].value = saved[field] || '';
+    notify('Prévia e ponto de revisão restaurados.');
+  }
 
   async function refreshSources(force = false) {
     const ctx = getCtx?.() || {}, pid = ctx.project || '';
@@ -57,6 +94,7 @@ export function createBrowserManager({ api, getCtx, notify, onStateChange = () =
   }
 
   async function openUrl(rawUrl, { title = '', newTab = false, viewport = null, openDock = true } = {}) {
+    const pid = projectId();
     let url = adaptPreviewUrl(rawUrl);
     if (!url) { notify('Endereço inválido. Use http://localhost:PORTA, https://… ou uma página do projeto.', true); return; }
     const orig = /^https?:///i.test(url) ? url : '';   // endereço real (antes do proxy local), para abrir também no Chrome
@@ -72,14 +110,15 @@ export function createBrowserManager({ api, getCtx, notify, onStateChange = () =
         }
       } catch {}
     }
+    if (pid !== projectId()) return;
     if (openDock) open = true;
     let t = activeTab();
     if (newTab && tabs.length < MAX_TABS && t?.url) {
-      t = { id: 'b' + (seq++), title: title || labelFromUrl(url), url, orig, viewport: viewport || 'desktop', autoReload: true, reloadTick: 0 };
+      t = { id: 'b' + (seq++), title: title || labelFromUrl(url), url, orig, projectId: projectId(), viewport: viewport || 'desktop', autoReload: true, reloadTick: 0 };
       tabs.push(t);
       activeId = t.id;
     } else {
-      t.url = url; t.orig = orig;
+      t.url = url; t.orig = orig; t.projectId = projectId();
       t.title = title || labelFromUrl(url);
       if (viewport) t.viewport = viewport;
     }
@@ -180,6 +219,7 @@ export function createBrowserManager({ api, getCtx, notify, onStateChange = () =
           <div class="bd-tabs" role="tablist"></div>
           <button type="button" class="iconbtn sm" data-bd="new-tab" title="Nova aba de navegador" aria-label="Nova aba">+</button>
           <span class="grow"></span>
+          <button type="button" class="btn ghost sm" data-bd="restore-review" hidden>Retomar revisão</button>
           ${isDock ? `<button type="button" class="btn ghost sm" data-bd="expand" title="Alternar largura tela cheia / dividido">Expandir</button><button type="button" class="iconbtn sm" data-bd="close-dock" title="Fechar navegador lateral" aria-label="Fechar navegador">×</button>` : ''}
         </div>
         <form class="bd-bar">
@@ -197,8 +237,14 @@ export function createBrowserManager({ api, getCtx, notify, onStateChange = () =
           <a class="iconbtn sm bd-ext" target="_blank" rel="noopener noreferrer" title="Abrir em guia externa do navegador" aria-label="Abrir em guia externa">${icon('external', 16)}</a>
         </form>
         <form class="bd-tweak" hidden>
-          <input class="bd-tweak-in" name="note" type="text" maxlength="600" autocomplete="off" placeholder="O que ajustar nesta tela? Ex.: aumentar fonte do preço, acelerar entrada da Cena 1…">
-          <button type="submit" class="btn sm">Enviar ao agente</button>
+          <div class="bd-review-fields">
+            <label>Cena ou tela<input name="scene" maxlength="100" placeholder="Abertura"></label>
+            <label>Tempo<input name="time" maxlength="24" placeholder="00:08"></label>
+            <label>Região<input name="region" maxlength="100" placeholder="Legenda inferior"></label>
+          </div>
+          <input class="bd-tweak-in" name="note" type="text" maxlength="600" autocomplete="off" aria-label="O que ajustar" placeholder="O que ajustar nesta prévia?">
+          <button type="button" class="btn ghost sm" data-bd="save-review">Guardar ponto</button>
+          <button type="submit" class="btn sm">Preparar no Nico</button>
         </form>
         <div class="bd-stage">
           <div class="bd-empty-slot"></div>
@@ -226,11 +272,22 @@ export function createBrowserManager({ api, getCtx, notify, onStateChange = () =
     const autoBtn = host.querySelector('.bd-auto');
     if (autoBtn) { autoBtn.classList.toggle('on', !!cur?.autoReload); autoBtn.setAttribute('aria-pressed', String(!!cur?.autoReload)); }
 
+    const canReview = !!cur?.url && cur.projectId === projectId() && !!projectId();
+    const restoreBtn = host.querySelector('[data-bd="restore-review"]');
+    restoreBtn.hidden = !savedReview();
     const tweakBtn = host.querySelector('.bd-tweak-btn');
-    if (tweakBtn) { tweakBtn.disabled = !cur?.url; tweakBtn.classList.toggle('on', !!(tweakOpen && cur?.url)); }
+    if (tweakBtn) { tweakBtn.disabled = !canReview; tweakBtn.classList.toggle('on', tweakOpen && canReview); }
     const chromeBtn = host.querySelector('.bd-chrome'); if (chromeBtn) chromeBtn.disabled = !cur?.url;
     const tweakBox = host.querySelector('.bd-tweak');
-    if (tweakBox) tweakBox.hidden = !(tweakOpen && cur?.url);
+    if (tweakBox) {
+      tweakBox.hidden = !(tweakOpen && canReview);
+      const reviewTab = cur ? `${cur.id}:${cur.url}` : '';
+      if (tweakBox.dataset.tab !== reviewTab) {
+        tweakBox.reset();
+        tweakBox.dataset.tab = reviewTab;
+      }
+      tweakBox.querySelector('[data-bd="save-review"]').disabled = !previewReference(cur);
+    }
 
     const extLink = host.querySelector('.bd-ext');
     if (extLink) {
@@ -310,6 +367,16 @@ export function createBrowserManager({ api, getCtx, notify, onStateChange = () =
     else if (act === 'chrome') { const cur = activeTab(); const target = cur?.orig || (cur?.url ? new URL(cur.url, location.href).href : ''); if (!target) return; api('open', { alvo: target, navegador: 'chrome' }).catch(() => api('open', { alvo: target })).then(r => r?.result && notify(r.result)).catch(e => notify(e.message, true)); }
     else if (act === 'auto') { const cur = activeTab(); if (cur) { cur.autoReload = !cur.autoReload; mountAll(); } }
     else if (act === 'tweak') { tweakOpen = !tweakOpen; mountAll(); if (tweakOpen) b.closest('.bd-shell')?.querySelector('.bd-tweak-in')?.focus(); }
+    else if (act === 'restore-review') void restoreReview();
+    else if (act === 'save-review') {
+      const cur = activeTab(), reference = previewReference(cur);
+      if (!reference || cur.projectId !== projectId() || !projectId()) return;
+      try {
+        localStorage.setItem(reviewKey(), JSON.stringify({ ...reference, ...reviewFields(b.form), viewport: cur.viewport }));
+        notify('Ponto de revisão guardado neste projeto.');
+        mountAll();
+      } catch { notify('Não foi possível guardar o ponto de revisão.', true); }
+    }
     else if (act === 'refresh-sources') void refreshSources(true);
     else if (act === 'open-page') openUrl(b.dataset.url, { title: b.dataset.title || '', viewport: b.dataset.vp || null, openDock: !b.closest('#browser-room-slot') });
   });
@@ -320,9 +387,10 @@ export function createBrowserManager({ api, getCtx, notify, onStateChange = () =
       e.preventDefault(); e.stopImmediatePropagation();
       const inp = tw.querySelector('.bd-tweak-in'), note = inp?.value.trim() || '';
       const cur = activeTab();
-      if (!note || !cur?.url) return;
+      if (!note || !cur?.url || cur.projectId !== projectId()) return;
+      const review = reviewFields(tw);
+      if (!onTweak?.({ page: previewReference(cur)?.page, title: cur.title, viewport: cur.viewport || 'desktop', note, ...review })) return;
       tweakOpen = false; if (inp) inp.value = ''; mountAll();
-      void onTweak?.({ url: cur.url, title: cur.title, viewport: cur.viewport || 'desktop', note });
       return;
     }
     const form = e.target.closest?.('.bd-bar'); if (!form) return;

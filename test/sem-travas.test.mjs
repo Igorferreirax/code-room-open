@@ -82,9 +82,12 @@ test('Nico: "Só ver" uma pasta funciona sem Modo Piloto e, com Piloto ligado, r
   const { Store } = await import('../server/store.mjs'); const { Assistant, loadManual } = await import('../server/assistant.mjs');
   const data = await tempDir('cr-ver-'), store = new Store(join(data, 'db.sqlite')), tasks = [];
   try {
-    const world = async () => ({ agents: [], teams: [], projects: [], connected: new Set(['claude']), skills: [], runs: [] });
+    const worldCalls = [];
+    const world = async opts => { worldCalls.push(opts); return { agents: [], teams: [], projects: [], connected: new Set(['claude']), skills: [], runs: [] }; };
     const asst = new Assistant({ store, root: process.cwd(), dataDir: data, world, pump: () => {}, mcpFn: () => [], createTaskFn: (st, input) => { const task = { id: 't' + tasks.length, ...input, extraDir: input.extraDir }; tasks.push(task); return { task }; } });
     store.put('settings', { id: 'assistant', provider: 'claude', briefedAt: new Date().toISOString(), manualHash: loadManual(process.cwd()).hash, knowledge: 'x', messages: [], thread: { id: 't1', title: 'T' }, others: [], order: ['t1'] });
+    await asst.ask('/status', { readOnly: true, origin: 'device' });
+    assert.ok(worldCalls.length && worldCalls.every(opts => opts?.includeSkills === false), '/status não espera o catálogo');
     await asst.ask('Você consegue ver minha área de trabalho?', { extraDir: data, readOnly: true });
     assert.equal(tasks[0].extraDir, data); assert.equal(store.get('agents', tasks[0].agentId).mode, 'read', 'consulta: agente só leitura');
     let s = await asst.status(); assert.equal(s.messages.filter(m => m.role === 'user').at(-1).context.extraAccess, 'read');
@@ -92,8 +95,11 @@ test('Nico: "Só ver" uma pasta funciona sem Modo Piloto e, com Piloto ligado, r
     await asst.ask('Só olhe a pasta', { extraDir: data, readOnly: true });
     assert.equal(store.get('agents', tasks[1].agentId).mode, 'read', 'Piloto ligado + "Só ver": esta resposta roda sem edição');
     store.put('settings', { ...store.get('settings', 'assistant'), pending: null });
+    await asst.ask('Confira o andamento', { readOnly: true, origin: 'device' });
+    assert.equal(store.get('agents', tasks[2].agentId).mode, 'read', 'celular em consulta mesmo sem pasta extra');
+    store.put('settings', { ...store.get('settings', 'assistant'), pending: null });
     await asst.ask('Organize a pasta', { extraDir: data });
-    assert.equal(store.get('agents', tasks[2].agentId).mode, 'write'); s = await asst.status(); assert.equal(s.messages.filter(m => m.role === 'user').at(-1).context.extraAccess, 'edit');
+    assert.equal(store.get('agents', tasks[3].agentId).mode, 'write'); s = await asst.status(); assert.equal(s.messages.filter(m => m.role === 'user').at(-1).context.extraAccess, 'edit');
   } finally { store.close?.(); }
 });
 

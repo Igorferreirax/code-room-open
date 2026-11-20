@@ -9,6 +9,21 @@ do meio (0.**3**.0).
 
 ## [Não lançado]
 
+### Adicionado
+- **Celular em quatro destinos** (Hoje, Tarefas, Entregas, Nico; `public/mobile-ui.js`): acompanhar e cancelar tarefas, abrir prévias, aprovar entregas e pedir ajuste (com o tempo atual do vídeo no comentário). Roteiro novo `scripts/ui_mobile.py`.
+
+### Alterado
+- Início: o banner da sala voltou ao topo, acima da caixa do chat, e a saudação “O que vamos fazer hoje?” voltou.
+- Nico no Espaço Padrão encaixa ao lado sempre que a tela é larga e a página cabe (antes flutuava por cima do Início e cobria o botão de enviar).
+- Nico consulta status e roda comandos locais sem esperar a varredura de skills; o compositor não é recriado sem mudança estrutural; critérios com Fechar e Esc.
+
+### Segurança
+- Celular pareado só alcança uma lista fechada de rotas; o estado e os eventos dele são montados do zero (sem campos do computador). Pedir ajuste numa entrega já revisada é recusado.
+
+### Corrigido
+- Teste da escolha de IA dependia da cota real do Codex no computador (agora usa `CODEX_HOME` vazio); `server/usage.mjs` respeita `CODEX_HOME`.
+
+
 ## [0.4.0] - 2026-11-19
 
 ### Adicionado

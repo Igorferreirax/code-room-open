@@ -62,6 +62,7 @@ with Servico(falsos=['codex.exe'], env_extra={'CODE_ROOM_PREVIEW_PORT': str(port
         src, sb = ifr.get_attribute('src') or '', ifr.get_attribute('sandbox') or ''
         check('a prévia abre pela origem dedicada (outra porta), não pela do painel', src.startswith(f'http://127.0.0.1:') and f':{servico.port}/' not in src and '/lp/' in src, src[:80])
         check('o iframe da prévia tem sandbox', 'allow-scripts' in sb and 'allow-top-navigation' not in sb, sb)
+        pg.frame_locator('#browser-dock iframe.bd-iframe').locator('h1').wait_for(timeout=12000)
         fr = next((f for f in pg.frames if '/lp/' in (f.url or '')), None)
         if fr:
             fr.wait_for_selector('h1', timeout=8000)
@@ -75,6 +76,18 @@ with Servico(falsos=['codex.exe'], env_extra={'CODE_ROOM_PREVIEW_PORT': str(port
             check('de dentro da prévia: a API do painel recusa', probe['api'] in ('bloqueado', 401, 403), probe)
         else: check('a prévia carregou no iframe', False, [f.url for f in pg.frames])
 
+        pg.locator('#browser-dock [data-bd=tweak]').click()
+        review = pg.locator('#browser-dock .bd-tweak')
+        review.locator('[name=scene]').fill('Abertura')
+        review.locator('[name=time]').fill('00:08')
+        review.locator('[name=region]').fill('Legenda inferior')
+        review.locator('[data-bd=save-review]').click()
+        review.locator('[name=note]').fill('Subir a legenda')
+        review.locator('button[type=submit]').click()
+        draft = pg.input_value('#mission')
+        check('Ajustar prepara rascunho com cena, tempo e região', all(s in draft for s in ('Subir a legenda', 'Abertura', '00:08', 'Legenda inferior')) and not api('state')['runs'], draft)
+        pg.fill('#mission', '')
+
         # 3) Divisória: arrastar o Navegador, recarregar e voltar igual (salvo por projeto)
         g = rect(pg, '#browser-dock > .ws-grip'); w0 = rect(pg, '#browser-dock')['w']
         pg.mouse.move(g['x'] + 4, g['y'] + g['h'] / 2); pg.mouse.down(); pg.mouse.move(g['x'] + 60, g['y'] + g['h'] / 2, steps=6); pg.mouse.up(); pg.wait_for_timeout(500)
@@ -85,6 +98,10 @@ with Servico(falsos=['codex.exe'], env_extra={'CODE_ROOM_PREVIEW_PORT': str(port
         if pg.locator('#chat:not([hidden])').count() == 0: pg.click('[data-act=asst-toggle]')
         pg.wait_for_timeout(800); w2 = rect(pg, '#browser-dock')['w']
         check('depois de recarregar, o layout volta como deixei', abs(w2 - w1) < 4, (w1, w2))
+        pg.locator('#browser-dock [data-bd=restore-review]').click()
+        pg.wait_for_selector('#browser-dock .bd-tweak:not([hidden])')
+        check('Retomar revisão recupera o ponto salvo depois de recarregar', review.locator('[name=time]').input_value() == '00:08' and review.locator('[name=region]').input_value() == 'Legenda inferior')
+        pg.locator('#browser-dock [data-bd=tweak]').click()
         g = rect(pg, '#browser-dock > .ws-grip'); pg.focus('#browser-dock > .ws-grip'); pg.keyboard.press('ArrowRight'); pg.wait_for_timeout(300)
         check('a divisória também funciona pelo teclado (setas)', rect(pg, '#browser-dock')['w'] < w2 - 10, rect(pg, '#browser-dock'))
 

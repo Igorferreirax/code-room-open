@@ -124,7 +124,7 @@ test('menu lateral: 5 seções; os 13 destinos continuam acessíveis pelas abas 
   const html = railHtml('room', { room: 2, deliveries: 1 }), ids = [...html.matchAll(/data-nav="(\w+)"/g)].map(m => m[1]);
   assert.equal(ids.length, 5); assert.equal(ids[0], 'room', 'a seção atual aponta para a página atual');
   assert.deepEqual(NAV_SECTIONS.flatMap(s => s[3]).sort(), ['agents', 'connections', 'deliveries', 'home', 'projects', 'recipes', 'room', 'routines', 'settings', 'skills', 'tasks', 'teams', 'usage']);
-  assert.match(html, /aria-label="Desenvolvimento, 1 pendente"/); assert.match(html, /aria-label="Início, 2 pendentes"/); assert.match(html, /aria-current="page"/);
+  assert.match(html, /aria-label="Trabalho, 1 pendente"/); assert.match(html, /aria-label="Início, 2 pendentes"/); assert.match(html, /aria-current="page"/);
   assert.equal(railHtml('home', {}, { dev: 'deliveries' }).match(/data-nav="(\w+)" data-sec="dev"/)[1], 'deliveries', 'lembra a última página da seção');
   const tabs = sectionTabsHtml('exec'); assert.match(tabs, /data-nav="tasks" aria-selected="true"/); assert.match(tabs, /data-nav="deliveries"/);
 });

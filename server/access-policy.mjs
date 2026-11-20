@@ -22,6 +22,11 @@ export function localOnlyReason(method, path) {
 }
 export const LOCAL_ONLY_RULES = LOCAL_ONLY.map(x => ({ path: x.re.source, metodos: x.all ? 'todos' : 'só alterações', motivo: x.why }));
 
+export function deviceRouteAllowed(method, path) {
+  if (method === 'GET') return ['/api/state', '/api/whoami', '/api/stream', '/api/mobile/assistant'].includes(path) || /^\/api\/tasks\/[a-zA-Z0-9-]+$/.test(path);
+  return method === 'POST' && (/^\/api\/tasks\/[a-zA-Z0-9-]+\/(cancel|approve|request-changes)$/.test(path) || /^\/api\/mobile\/assistant\/(ask|cancel|dismiss|apply|thread\/(select|new))$/.test(path));
+}
+
 // Ações do Nico que o celular pode aprovar (lista do que É permitido: ação nova começa proibida no celular).
 // Fora da lista de propósito: comparar_ias, criar_rotina e gerenciar_rotina (rodam agentes sem um alvo simples de conferir).
 export const MOBILE_ACTIONS = new Set(['abrir_tela', 'iniciar_tarefa', 'cancelar_tarefa', 'repetir_tarefa', 'criar_agente', 'criar_equipe', 'vincular_agente', 'ligar_agentes', 'contratar_biblioteca', 'definir_skills', 'guardar_nota', 'contexto_projeto']);
@@ -50,15 +55,15 @@ const pick = (o, keys) => { const r = {}; for (const k of keys) if (o?.[k] !== u
 const PROJECT = ['id', 'name', 'area', 'createdAt', 'teamIds', 'agentIds', 'color', 'icon'];
 const AGENT = ['id', 'name', 'role', 'room', 'provider', 'model', 'mode', 'look', 'createdAt', 'status', 'teamIds'];
 const CONNECTOR = ['id', 'label', 'name', 'available', 'version', 'ok', 'status'];
+const TASK = ['id', 'status', 'prompt', 'agent', 'reason', 'qaStatus', 'review', 'deliverables', 'externalCount', 'createdAt', 'updatedAt'];
 export function deviceState(st) {
   return {
-    ...st,
     previewOrigin: null,
     projects: (st.projects || []).map(p => pick(p, PROJECT)),
     agents: (st.agents || []).map(a => pick(a, AGENT)),
     connectors: (st.connectors || []).map(c => pick(c, CONNECTOR)),
-    runs: (st.runs || []).map(t => ({ ...t, project: t.project ? pick(t.project, ['id', 'name', 'area']) : t.project })),
+    runs: (st.runs || []).map(t => ({ ...pick(t, TASK), project: t.project ? pick(t.project, ['id', 'name', 'area']) : t.project })),
     folderJobs: [],
-    channels: (st.channels || []).map(c => pick(c, ['id', 'name', 'network', 'kind', 'status'])),
+    runtime: pick(st.runtime, ['version', 'paused', 'lastSeq']),
   };
 }

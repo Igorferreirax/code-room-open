@@ -4,6 +4,9 @@ import assert from 'node:assert/strict';
 import { mkdir, writeFile, readFile, rm } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+// A escolha de IA lê a cota real do Codex (~/.codex/sessions): aponta para uma pasta vazia, senão o teste depende de quanto o Codex trabalhou hoje.
+process.env.CODEX_HOME = join(tmpdir(), `cr-codex-vazio-${process.pid}`);
 import { Store } from '../server/store.mjs';
 import { buildHomePrompt, syncListIntoPrompt, parseListItems } from '../public/home-prompts.js';
 import { organizeSpeechText, insertAtSelection } from '../public/nico-flow.js';

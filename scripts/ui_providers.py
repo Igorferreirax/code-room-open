@@ -23,7 +23,26 @@ with Servico(falsos=(), timeout_api=40, erro_http='json',
         browser = pw.chromium.launch(channel='chrome', headless=True); ctx = browser.new_context(viewport={'width': 1440, 'height': 900})
         ctx.add_init_script("try { localStorage.setItem('cr.onb', JSON.stringify({setupDone:true,tourDone:true})); } catch (e) {}")
         pg = ctx.new_page(); errs = []; pg.on('console', lambda m: errs.append(m.text) if m.type == 'error' else None); pg.on('pageerror', lambda e: errs.append(str(e)))
+        login_calls = []
+        fake_agy = {'id': 'agy', 'installed': True, 'path': 'agy.exe', 'version': 'teste', 'authenticated': False}
+        def connector_check(route):
+            url = route.request.url
+            row = {**fake_agy, 'authenticated': '?provider=agy' in url}
+            if row['authenticated']: login_calls.append('verificar:agy')
+            route.fulfill(json=[row])
+        def connector_login(route):
+            login_calls.append(route.request.post_data_json['provider'])
+            route.fulfill(json={'opened': True, 'provider': 'agy'})
+        pg.route('**/api/connectors/check*', connector_check)
+        pg.route('**/api/connectors/login', connector_login)
         pg.on('dialog', lambda d: d.accept()); pg.goto(URL); pg.wait_for_selector('#rail button', timeout=15000); pg.evaluate("crGo('connections')"); pg.wait_for_selector('.prov-card', timeout=8000)
+        pg.locator('.tool [data-act=connector-login][data-id=agy]').click()
+        pg.wait_for_selector('.tool:has-text("Aguardando login")')
+        check('Autenticar inicia o login oficial da IA escolhida', login_calls == ['agy'])
+        pg.locator('.tool [data-act=connector-check][data-id=agy]').click()
+        pg.wait_for_selector('.tool-details:has-text("Conectado")')
+        check('verificar login consulta só a IA escolhida', login_calls == ['agy', 'verificar:agy'])
+        pg.unroute('**/api/connectors/check*', connector_check)
         check('Conexões tem o cartão "Outras IAs" vazio e o botão para conectar', 'Nenhuma IA extra' in pg.inner_text('.prov-card') and pg.is_visible('[data-act=prov-open]'))
         pg.click('[data-act=prov-open]'); pg.wait_for_selector('#prov-dialog[open]'); time.sleep(0.5)
         t = pg.inner_text('#prov-dialog'); check('janela lista as IAs populares com o estado de instalação', all(n in t for n in ('Gemini CLI', 'OpenCode', 'Aider', 'Qwen Code')) and ('CLI encontrada' in t or 'Ainda não encontrada' in t))
@@ -33,7 +52,9 @@ with Servico(falsos=(), timeout_api=40, erro_http='json',
         pg.click('#prov-form [data-act=prov-test-form]'); pg.wait_for_selector('.prov-test.upd-ok', timeout=30000); check('Testar mostra a resposta real da IA', 'resposta:' in pg.inner_text('.prov-test'))
         pg.fill('#prov-form [name=argsText]', '-e "process.exit(3)" {prompt}'); pg.click('#prov-form [data-act=prov-test-form]'); pg.wait_for_selector('.prov-test.upd-err', timeout=30000); check('Testar com erro mostra o motivo e não grava nada', 'Não funcionou' in pg.inner_text('.prov-test') and api('providers')['custom'] == [])
         pg.fill('#prov-form [name=argsText]', '-e "console.log(\'resposta:\' + process.argv[1])"'); pg.click('#prov-form button[type=submit]'); time.sleep(0.8); check('argumentos sem {prompt} são recusados na hora de salvar', pg.is_visible('#notice.bad') and api('providers')['custom'] == [], pg.inner_text('#notice'))
-        pg.fill('#prov-form [name=argsText]', '-e "console.log(\'resposta:\' + process.argv[1])" {prompt}'); pg.click('#prov-form button[type=submit]'); time.sleep(1.2)
+        pg.fill('#prov-form [name=argsText]', '-e "console.log(\'resposta:\' + process.argv[1])" {prompt}'); pg.click('#prov-form button[type=submit]')
+        pg.wait_for_selector('#prov-dialog', state='hidden', timeout=15000)
+        pg.locator('.prov-card .prov-row', has_text='IA de Teste').wait_for(timeout=15000)
         check('salvar fecha a janela e a IA aparece no cartão', not pg.is_visible('#prov-dialog') and 'IA de Teste' in pg.inner_text('.prov-card') and 'CLI encontrada' in pg.inner_text('.prov-card'))
         c = api('providers')['custom']; check('ficou gravada no servidor com id próprio', len(c) == 1 and c[0]['id'] == 'x-ia-de-teste' and c[0]['args'][-1] == '{prompt}', c)
         pg.click('[data-act=prov-test][data-id=x-ia-de-teste]'); pg.wait_for_selector('.prov-card .prov-test.upd-ok', timeout=30000); check('Testar no cartão funciona', True)
@@ -42,7 +63,10 @@ with Servico(falsos=(), timeout_api=40, erro_http='json',
         check('o agente novo oferece a IA conectada na lista de ferramentas', ['x-ia-de-teste', 'IA de Teste'] in opts, opts)
         pg.fill('#agent-form [name=name]', 'Pesquisador Próprio'); pg.fill('#agent-form [name=role]', 'Pesquisa'); pg.select_option('#agent-form [name=provider]', 'x-ia-de-teste'); pg.click('#agent-form button.btn.block'); time.sleep(1.0)
         ag = [a for a in api('state')['agents'] if a['name'] == 'Pesquisador Próprio']; check('agente criado com a IA própria', len(ag) == 1 and ag[0]['provider'] == 'x-ia-de-teste' and ag[0]['mode'] == 'read', ag)
-        check('o cartão mostra o nome da IA, não o código', 'IA de Teste' in pg.inner_text('.agent-card'))
+        agent_card = pg.locator('.agent-card', has_text='Pesquisador Próprio')
+        check('o cartão dá destaque ao nome e à especialidade', 'Pesquisa' in agent_card.locator('.agent-identity').inner_text() and not agent_card.locator('details').get_attribute('open'))
+        agent_card.locator('summary').click()
+        check('a configuração recolhível mostra o nome da IA', 'IA de Teste' in agent_card.inner_text())
         rm = api('providers/delete', {'id': 'x-ia-de-teste'}); check('remover uma IA em uso é recusado com o nome do agente', '_http' in rm and 'Pesquisador Próprio' in rm.get('error', ''), rm)
         # tarefa de verdade e atividade
         t0 = api('tasks', {'projectId': P['id'], 'agentId': ag[0]['id'], 'requestId': 'r1', 'objective': 'Pesquise temas para o próximo vídeo'})
@@ -58,7 +82,8 @@ with Servico(falsos=(), timeout_api=40, erro_http='json',
         for n, d in (('editar-video-vertical', 'Edita videos verticais com legendas'), ('revisar-codigo', 'Revisa codigo e seguranca'), ('seo-audit-extra', 'Auditoria de SEO e marketing'), ('coisa-estranha', 'Algo sem categoria')):
             os.makedirs(os.path.join(sk, n)); open(os.path.join(sk, n, 'SKILL.md'), 'w', encoding='utf-8', newline='').write('---' + chr(10) + 'name: ' + n + chr(10) + 'description: ' + d + chr(10) + '---' + chr(10) + chr(10) + 'Texto da skill.' + chr(10))
         api('settings/skill-roots', {'path': sk.replace(chr(92), '/')}); pg.goto('about:blank'); pg.goto(URL); pg.wait_for_selector('#rail button', timeout=15000)
-        pg.evaluate("crGo('skills')"); pg.wait_for_selector('.cat-chips', timeout=15000); time.sleep(0.8)
+        pg.evaluate("crGo('skills')"); pg.wait_for_selector('.cat-chips', timeout=15000)
+        pg.locator('.cat-chips').get_by_role('button', name='Vídeo').wait_for(timeout=15000)
         chips = pg.eval_on_selector_all('.cat-chips button', 'bs => bs.map(b => b.textContent)'); check('Skills tem filtro por categoria com contagem', chips and chips[0].startswith('Todas ('), chips)
         check('as categorias das skills de teste aparecem com a contagem certa', any(c.startswith('Vídeo') and '(1)' in c for c in chips) and any(c.startswith('Código') and '(1)' in c for c in chips) and any(c.startswith('Marketing') and '(1)' in c for c in chips) and any(c.startswith('Outras') for c in chips), chips)
         if len(chips) > 1:

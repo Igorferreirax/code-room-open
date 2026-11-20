@@ -70,7 +70,7 @@ test('HTTP remoto: escuta só nos endereços liberados, token de aparelho tem me
     assert.equal((await pair({ code: pc.json.code })).status, 400, 'código reutilizado');
     assert.equal((await req('127.0.0.1', 'GET', '/api/state', { headers: D })).status, 200, 'token do aparelho acessa o estado');
     assert.equal((await req('127.0.0.1', 'GET', '/api/whoami', { headers: D })).json.level, 'device');
-    for (const [m, p] of [['GET', '/api/devices'], ['GET', '/api/network'], ['POST', '/api/devices/pair-code'], ['POST', '/api/network'], ['POST', '/api/projects'], ['POST', '/api/settings/skill-roots']]) {
+    for (const [m, p] of [['GET', '/api/devices'], ['GET', '/api/network'], ['GET', '/api/browser/ports'], ['POST', '/api/devices/pair-code'], ['POST', '/api/network'], ['POST', '/api/projects'], ['POST', '/api/settings/skill-roots'], ['POST', '/api/agents'], ['POST', '/api/tasks']]) {
       const r = await req('127.0.0.1', m, p, { headers: D, body: m === 'POST' ? JSON.stringify({ name: 'x', path: dir, lan: true }) : undefined });
       assert.equal(r.status, 403, `${m} ${p} é só do computador`); assert.match(r.json.error, /computador/);
     }

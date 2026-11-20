@@ -26,10 +26,12 @@ import { scanSkills as scanSkillsFresh, auditSummary, usable } from './skills.mj
 const skillCache = new Map();
 function scanSkills(projectPath, opts = {}) {
   const key = JSON.stringify([projectPath || '', opts.extraRoots || []]), hit = skillCache.get(key);
-  if (hit && Date.now() - hit.at < 15000) return hit.p;
-  const p = scanSkillsFresh(projectPath, opts); skillCache.set(key, { at: Date.now(), p }); p.catch(() => skillCache.delete(key));
+  if (hit && (hit.expires === null || Date.now() < hit.expires)) return hit.p;
+  const entry = { expires: null, p: scanSkillsFresh(projectPath, opts) };
+  skillCache.set(key, entry);
+  entry.p.then(() => { entry.expires = Date.now() + 15000; }, () => { if (skillCache.get(key) === entry) skillCache.delete(key); });
   if (skillCache.size > 12) skillCache.delete(skillCache.keys().next().value);
-  return p;
+  return entry.p;
 }
 import { objectivePreview, createTask, retryTask } from './tasks.mjs';
 import { safeFile, contentType, mintToken, checkToken } from './deliverables.mjs';
@@ -84,7 +86,7 @@ import { GOALS, PLAYBOOKS, getPolicy, savePolicy, quotaHeadroom, policyPromptLin
 import { acquireInstanceLock } from './single-instance.mjs';
 import { scanLocalPorts, scanProjectPages, liveContentType, proxyLocalPort } from './live-preview.mjs';
 import { revertTaskChanges, planRevert } from './task-checkpoint.mjs';
-import { localOnlyReason, mobileActionAllowed, deviceState, hostActionAllowed } from './access-policy.mjs';
+import { localOnlyReason, mobileActionAllowed, deviceState, hostActionAllowed, deviceRouteAllowed } from './access-policy.mjs';
 import { validateTaskArtifacts } from './quality-gates.mjs';
 import { buildZip } from './zip-writer.mjs';
 
@@ -145,8 +147,8 @@ async function assistantSkills() {
   }).finally(() => { cache.pending = null; });
   return cache.pending;
 }
-const assistantWorld = async () => {
-  const skills = await assistantSkills(), MEDIA_RE = /\.(mp4|webm|mov|png|jpe?g|gif|webp)$/i;
+const assistantWorld = async ({ includeSkills = true } = {}) => {
+  const skills = includeSkills ? await assistantSkills() : [], MEDIA_RE = /\.(mp4|webm|mov|png|jpe?g|gif|webp)$/i;
   const runs = store.list('tasks').filter(t => t.project?.id !== ASSISTANT_PROJECT).sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt))).slice(0, 120).map(t => {
     const liveFiles = (t.result?.deliverables?.files || []).filter(f => f.change !== 'deleted');
     return { id: t.id, status: t.status, agent: { id: t.agent.id, name: t.agent.name }, project: { id: t.project.id, name: t.project.name }, prompt: String(t.objective).slice(0, 120), reason: t.reason || '', unblock: (t.unblock || []).filter(u => u.kind !== 'never').map(u => u.value), updatedAt: t.updatedAt, createdAt: t.createdAt, files: liveFiles.length, hasMedia: liveFiles.some(f => MEDIA_RE.test(f.path)), review: !!t.review, step: t.step || null };
@@ -336,6 +338,14 @@ orchestrator.routineDone = ({ requestId, status, text: answer, project }) => {
 function okKey(value) { const a = Buffer.from(value || ''), b = Buffer.from(key); return a.length === b.length && timingSafeEqual(a, b); }
 // 'master' = chave do PC; 'device' = token de um celular pareado (revogável, sem acesso a rede, aparelhos e registro de projetos).
 function authLevel(req) { const v = req.headers['x-code-room-key']; if (okKey(v)) return 'master'; return devices.verify(v, req.socket.remoteAddress) ? 'device' : null; }
+function isLocalMcp(req) {
+  if (!isLocal(req.socket.remoteAddress)) return false;
+  try {
+    const saved = Buffer.from(readFileSync(join(data, 'mcp-token'), 'utf8').trim());
+    const used = Buffer.from(req.headers['x-code-room-key']);
+    return saved.length === used.length && timingSafeEqual(saved, used);
+  } catch { return false; }
+}
 const hermesView = () => {
   const saved = loadHermesFile(data), cur = saved || connectors().find(c => c.id === 'hermes')?.remote || null;
   return { configured: !!cur, source: saved ? 'app' : cur ? 'hermes.bat' : null, host: cur?.host || '', port: Number(cur?.port) || 22, key: cur?.key || '', bin: cur?.bin || 'hermes', trustNew: !!saved?.trustNew, sshInstalled: !!findSsh() };
@@ -420,13 +430,37 @@ function liveSteps(t) {
 }
 const brief = t => ({ ...(t.status === 'queued' ? { waitReason: runner.whyWaiting(t) } : {}), live: liveSteps(t), hops: t.hops || 0, linkFrom: t.linkFrom || null, id: t.id, kind: t.kind, status: t.status, project: { id: t.project.id, name: t.project.name, area: t.project.area }, agent: { id: t.agent.id, name: t.agent.name, room: t.agent.room, role: t.agent.role, provider: t.agent.provider, model: t.agent.model, mode: t.agent.mode },
   environment: t.environment, prompt: objectivePreview(t.objective), usage: t.usage ?? null, actualModel: t.modelReported ?? null, fallbackFrom: t.fallbackFrom || null, qaScore: t.result?.qaGate?.score ?? null, qaStatus: t.result?.qaGate?.status ?? null, canRevert: !!(t.result?.checkpoint?.available && !t.result?.checkpoint?.revertedAt), revertedSummary: t.result?.checkpoint?.summary || null, reason: t.reason ?? null, failureKind: t.failureKind ?? null, attemptCount: t.attemptCount, review: t.review ?? null, deliverables: (t.result?.deliverables?.files || []).filter(f => f.change !== 'deleted').slice(0, 20).map(f => ({ path: f.path, change: f.change, bytes: f.bytes })), externalCount: t.result?.externalDeliverables?.files?.length || 0, flowId: t.flowId, step: t.step, dependsOn: t.dependsOn, parentTaskId: t.parentTaskId, createdAt: t.createdAt, updatedAt: t.updatedAt });
-function detail(t) {
-  const attempts = t.attempts.map(id => store.get('runs', id)).filter(Boolean);
-  const last = attempts.at(-1);
-  const events = [...store.events(t.id), ...attempts.flatMap(a => store.events(a.id))].sort((a, b) => a.seq - b.seq).slice(-300);
+const canRequestMobileChanges = t => {
+  const agent = store.get('agents', t.agent.id);
+  return !!agent && !agent.internal && !agent.unrestricted && !t.agent.unrestricted && !t.extraDir;
+};
+const mobileAgentOf = pl => {
+  if (pl.agentId) return [store.get('agents', pl.agentId)];
+  if (pl.teamId) return (store.get('teams', pl.teamId)?.members || []).map(m => store.get('agents', m.agentId));
+  if (pl.taskId) return [store.get('tasks', pl.taskId)?.agent];
+  return [];
+};
+const mobileAllowsAction = act => mobileActionAllowed(act, { agentOf: mobileAgentOf }) && hostActionAllowed(act, { local: false });
+const mobileAssistantStatus = st => ({
+  ...st, desktopPath: null, downloadsPath: null, documentsPath: null, autonomy: 'ask', unrestricted: false, mobile: true,
+  messages: (st.messages || []).map(m => ({
+    ...m, canUndoFolder: false,
+    actions: (m.actions || []).map(({ payload, ...a }) => ({ ...a, desktopOnly: !mobileAllowsAction({ ...a, payload }) })),
+  })),
+});
+function detail(t, { mobile = false } = {}) {
   const token = mintToken(key, t.id);
   const files = (t.result?.deliverables?.files || []).map(f => ({ ...f, url: f.change === 'deleted' ? null : `/d/${t.id}/${token}/${f.path.split('/').map(encodeURIComponent).join('/')}` }));
   const zipUrl = files.some(f => f.change !== 'deleted') ? `/dz/${t.id}/${mintToken(key, `zip:${t.id}`)}/entrega-${t.id.slice(0, 8)}.zip` : null;
+  if (mobile) return {
+    id: t.id, status: t.status, review: t.review, prompt: objectivePreview(t.objective), reason: t.reason,
+    project: { id: t.project.id, name: t.project.name }, agent: { id: t.agent.id, name: t.agent.name },
+    deliverables: { files: files.map(({ path, bytes, url }) => ({ path, bytes, url })), zipUrl },
+    canRequestChanges: t.status === 'completed' && !t.review && canRequestMobileChanges(t),
+  };
+  const attempts = t.attempts.map(id => store.get('runs', id)).filter(Boolean);
+  const last = attempts.at(-1);
+  const events = [...store.events(t.id), ...attempts.flatMap(a => store.events(a.id))].sort((a, b) => a.seq - b.seq).slice(-300);
   const extTok = t.extraDir && t.result?.externalDeliverables?.files?.length ? mintToken(key, `ext:${t.id}`) : null;
   const externalDeliverables = t.result?.externalDeliverables ? { ...t.result.externalDeliverables, files: (t.result.externalDeliverables.files || []).map(f => ({ ...f, url: !extTok || f.change === 'deleted' ? null : `/de/${t.id}/${extTok}/${f.path.split('/').map(encodeURIComponent).join('/')}` })) } : undefined;
   const handoffs = store.list('messages').filter(m => m.fromTask === t.id || m.toTask === t.id).slice(-16);
@@ -603,6 +637,8 @@ const handle = async (req, res) => {
       const auth = authLevel(req);
       if (!auth) { tFail(ip); return send(res, 401, { error: 'Abra o Code Room pelo iniciador ou informe a chave local.' }); }
       tOk(ip);
+      const mcpRequest = auth === 'device' && ((req.method === 'POST' && p === '/api/tasks') || (get && /^\/api\/tasks\/[a-zA-Z0-9-]+$/.test(p))) && isLocalMcp(req);
+      if (auth === 'device' && !mcpRequest && !deviceRouteAllowed(req.method, p)) return send(res, 403, { error: 'Abra essa função no computador.' });
       // Operações que executam coisas no computador: só com a chave principal e pedindo do próprio computador.
       { const why = localOnlyReason(req.method, p); if (why && !(auth === 'master' && isLocal(ip))) return send(res, 403, { error: `Só no próprio computador (${why}).` }); }
       if (get && p === '/api/updates') return send(res, 200, updates.status());
@@ -641,8 +677,13 @@ const handle = async (req, res) => {
       }
       if (get && p === '/api/state') {
         const tasks = store.list('tasks').filter(t => t.project?.id !== ASSISTANT_PROJECT).sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 200).map(brief);
+        if (auth === 'device') return send(res, 200, deviceState({
+          projects: store.list('projects').filter(x => !isInternal(x)),
+          agents: store.list('agents').filter(x => !isInternal(x)),
+          runs: tasks, runtime: { version: VERSION, lastSeq: store.lastSeq() },
+        }));
         const out = { previewOrigin: previewOn && auth === 'master' && isLocal(ip) ? `http://127.0.0.1:${previewPort}` : null, folderJobs: store.list('folderjobs').map(j => folderJobs.view(j)), notices: store.list('notices').filter(n => !n.seen).sort((a, b) => b.at.localeCompare(a.at)).slice(0, 5), projects: store.list('projects').filter(x => !isInternal(x)).map(x => ({ ...x, teamIds: projectTeamIds(x) })), agents: store.list('agents').filter(x => !isInternal(x)), teams: store.list('teams'), links: store.list('links'), channels: store.list('channels'), recipes: store.list('recipes').sort((x, y) => x.name.localeCompare(y.name)), recipeRuns: store.list('recipeRuns').sort((x, y) => y.createdAt.localeCompare(x.createdAt)).slice(0, 30), batches: store.list('batches').sort((x, y) => y.createdAt.localeCompare(x.createdAt)), posts: store.list('posts').sort((x, y) => y.createdAt.localeCompare(x.createdAt)).slice(0, 100), batchCosts: orchestrator.batches.costs(), runs: tasks, socialProposals: store.list('socialPosts').filter(x => x.status === 'proposta').sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 20), subtasks: store.list('subtasks').filter(x => x.status === 'proposed').sort((a, b) => b.at.localeCompare(a.at)).slice(0, 20), plans: store.list('plans').sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 20).map(p => ({ id: p.id, status: p.status, errors: p.errors, request: p.request.slice(0, 200), projectId: p.projectId, flowId: p.flowId, plan: p.plan, createdAt: p.createdAt })), flows: store.list('flows').map(f => ({ id: f.id, kind: f.kind, status: f.status, verdict: f.verdict, objective: f.objective.slice(0, 200), projectId: f.projectId, teamId: f.teamId })), routines: store.list('routines').map(r => ({ ...r, running: routines.isRunning(r) })), limits: store.get('settings', 'limits') || {}, prices: store.get('settings', 'prices') || {}, connectors: connectors().map(({ path, ...c }) => ({ ...c, available: !!path })), runtime: { memoryMB: Math.round(process.memoryUsage().rss / 1048576), version: VERSION, ...runner.status(), lastSeq: store.lastSeq() } };
-        return send(res, 200, auth === 'device' ? deviceState(out) : out);   // celular: só os campos que a tela dele usa
+        return send(res, 200, out);
       }
       if (get && p === '/api/models') { masterOnly(auth); return send(res, 200, await modelSuggestions(url.searchParams.get('provider') || '')); }
       if (get && p === '/api/providers') { masterOnly(auth); return send(res, 200, providersView()); }
@@ -714,8 +755,7 @@ const handle = async (req, res) => {
       { const am = req.method === 'POST' ? p.match(/^\/api\/approvals\/([\w-]{36})\/(allow|always|deny)$/) : null; if (am) { masterOnly(auth); return send(res, 200, approvals.decide(am[1], { allow: am[2] !== 'deny', always: am[2] === 'always' })); } }
       if (get && p === '/api/assistant') { masterOnly(auth); return send(res, 200, await assistant.status()); }
       if (get && p === '/api/mobile/assistant') {
-        const st = await assistant.status();
-        return send(res, 200, { ...st, desktopPath: null, downloadsPath: null, documentsPath: null, mobile: true });
+        return send(res, 200, mobileAssistantStatus(await assistant.status()));
       }
       if (get && p === '/api/browser/ports') {
         const ports = await scanLocalPorts({ excludePort: port });
@@ -736,7 +776,11 @@ const handle = async (req, res) => {
       if (get && p === '/api/stream') {
         res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-store', Connection: 'keep-alive' });
         let last = Number(req.headers['last-event-id'] || url.searchParams.get('since') || store.lastSeq());
-        const flush = () => { for (const e of store.eventsSince(last)) { last = e.seq; res.write(`id: ${e.seq}\nevent: change\ndata: ${JSON.stringify({ ...e, taskId: taskOfRun(e.run) })}\n\n`); } };
+        const flush = () => { for (const e of store.eventsSince(last)) {
+          last = e.seq;
+          const event = auth === 'device' ? { type: 'refresh' } : { ...e, taskId: taskOfRun(e.run) };
+          res.write(`id: ${e.seq}\nevent: change\ndata: ${JSON.stringify(event)}\n\n`);
+        } };
         res.write(`event: hello\ndata: ${JSON.stringify({ lastSeq: store.lastSeq(), version: VERSION })}\n\n`);
         flush(); store.bus.on('event', flush);
         const beat = setInterval(() => res.write(': heartbeat\n\n'), 15000);
@@ -759,11 +803,14 @@ const handle = async (req, res) => {
         const file = join(data, 'code-room.sqlite'), size = f => { try { return statSync(f).size; } catch { return 0; } };
         return send(res, 200, { dataDir: data, dbBytes: size(file) + size(file + '-wal'), counts: { projetos: store.list('projects').length, agentes: store.list('agents').length, tarefas: store.list('tasks').length, tentativas: store.list('runs').length, rotinas: store.list('routines').length }, note: 'O banco guarda histórico, eventos e entregas registradas. Os arquivos dos projetos ficam nas pastas originais.' });
       }
-      if (get && p === '/api/connectors/check') return send(res, 200, await check());
+      if (get && p === '/api/connectors/check') return send(res, 200, await check(url.searchParams.get('provider') || ''));
       if (get && p === '/api/modules') return send(res, 200, await moduleList());
       if (get && p === '/api/messages') return send(res, 200, store.list('messages').filter(m => !url.searchParams.get('flow') || m.flowId === url.searchParams.get('flow')));
       let m;
-      if (get && (m = p.match(/^\/api\/(?:runs|tasks)\/([a-zA-Z0-9-]+)$/))) { const t = store.get('tasks', m[1]); return t ? send(res, 200, detail(t)) : send(res, 404, { error: 'Tarefa não encontrada' }); }
+      if (get && (m = p.match(/^\/api\/(?:runs|tasks)\/([a-zA-Z0-9-]+)$/))) {
+        const t = store.get('tasks', m[1]), mobile = auth === 'device' && !mcpRequest;
+        return t && (!mobile || t.project.id !== ASSISTANT_PROJECT) ? send(res, 200, detail(t, { mobile })) : send(res, 404, { error: 'Tarefa não encontrada' });
+      }
       // Saída recente de uma tarefa para o modo “Terminais” da Sala: poucas linhas curtas, sem resposta completa nem arquivos.
       if (get && (m = p.match(/^\/api\/(?:runs|tasks)\/([a-zA-Z0-9-]+)\/tail$/))) { const t = store.get('tasks', m[1]); if (!t) return send(res, 404, { error: 'Tarefa não encontrada' }); const lines = [...store.events(t.id), ...(t.attempts || []).flatMap(id => store.events(id))].filter(e => ['activity', 'answer', 'result', 'error', 'diagnostic'].includes(e.type) && e.text).sort((a, b) => a.seq - b.seq).slice(-40).map(e => ({ type: e.type, at: e.at, text: String(e.text).slice(0, 600) })); return send(res, 200, { id: t.id, status: t.status, prompt: String(t.objective || '').slice(0, 200), reason: t.reason ?? null, lines }); }
       if (get && (m = p.match(/^\/api\/flows\/([a-zA-Z0-9-]+)$/))) { const v = orchestrator.flowView(m[1]); return v ? send(res, 200, v) : send(res, 404, { error: 'Fluxo não encontrado' }); }
@@ -945,15 +992,14 @@ const handle = async (req, res) => {
         // Nico seguro para celular pareado (sem expor caminhos do PC nem pastas fora dos projetos).
         if (p.startsWith('/api/mobile/assistant/')) {
           const a = p.slice('/api/mobile/assistant/'.length);
-          const cleanMob = st => ({ ...st, desktopPath: null, downloadsPath: null, documentsPath: null, mobile: true });
+          const cleanMob = mobileAssistantStatus;
           if (a === 'ask') return send(res, 202, cleanMob(await assistant.ask(text(b.text, 4000), { origin: 'device', projectId: typeof b.projectId === 'string' ? b.projectId : null, screen: typeof b.screen === 'string' ? b.screen : '', extraDir: null, readOnly: true })));
           if (a === 'cancel') return send(res, 200, cleanMob(await assistant.cancel()));
           if (a === 'dismiss') return send(res, 200, cleanMob(await assistant.dismiss(text(b.messageId, 80), Number(b.index))));
           if (a === 'thread/select') return send(res, 200, cleanMob(await assistant.selectThread(text(b.id, 40))));
           if (a === 'thread/new') return send(res, 200, cleanMob(await assistant.newThread({ projectId: typeof b.projectId === 'string' ? b.projectId : null })));
           if (a === 'apply') {
-            const agentOf = pl => { const ag = id => store.get('agents', id); if (pl.agentId) return [ag(pl.agentId)]; if (pl.teamId) return (store.get('teams', pl.teamId)?.members || []).map(m => ag(m.agentId)); if (pl.taskId) return [store.get('tasks', pl.taskId)?.agent]; return []; };
-            const r = await assistant.apply(text(b.messageId, 80), Number(b.index), { guard: act => { if (!mobileActionAllowed(act, { agentOf }) || !hostActionAllowed(act, { local: false })) throw Object.assign(new Error('Esta ação mexe no computador ou em permissões e só pode ser aprovada no próprio computador.'), { status: 403 }); } });
+            const r = await assistant.apply(text(b.messageId, 80), Number(b.index), { guard: act => { if (!mobileAllowsAction(act)) throw Object.assign(new Error('Esta ação mexe no computador ou em permissões e só pode ser aprovada no próprio computador.'), { status: 403 }); } });
             return send(res, 200, { ...r, status: cleanMob(r.status) });
           }
         }
@@ -1127,6 +1173,8 @@ const handle = async (req, res) => {
         }
         if ((m = p.match(/^\/api\/tasks\/([a-zA-Z0-9-]+)\/request-changes$/))) {
           const t = store.get('tasks', m[1]); if (!t || t.status !== 'completed') throw new Error('Só tarefas concluídas aceitam pedido de ajuste.');
+          if (auth === 'device' && !canRequestMobileChanges(t)) masterOnly(auth);
+          if (t.review) throw new Error('Esta entrega já foi revisada.');
           const feedback = text(b.feedback, 500), files = (t.result?.deliverables?.files || []).filter(f => f.change !== 'deleted');
           const { task: next } = createTask(store, { projectId: t.project.id, agentId: t.agent.id, requestId: b.requestId || crypto.randomUUID(), objective: `Ajuste solicitado na entrega anterior.
 Objetivo original: ${t.objective}

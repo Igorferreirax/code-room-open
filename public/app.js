@@ -2,6 +2,7 @@ import { viewRecipes, panelRecipe, panelRecipeRun, readRecipeForm, draftFrom } f
 import { renderPhotoOffice, MAX_STATIONS } from './photo-office.js';
 import * as V from './views.js';
 import * as W from './views2.js';
+import { mobilePages, mobileNav, mobileHome, mobileTasks, mobileExecution, mobileComposer } from './mobile-ui.js';
 const ROUTINE_TEMPLATES = W.ROUTINE_TEMPLATES;
 import { icon } from './icons.js';
 import { canvasHtml, bindCanvas, canvasBusy } from './canvas.js';
@@ -19,7 +20,7 @@ import { sayOf } from './mascot.js';
 import { extractProject, projectToken } from './mentions.js';
 import { mentionedFolder } from './chat-paths.js';
 import { buildHomePrompt, syncListIntoPrompt, parseListItems, selectNextPlaceholder } from './home-prompts.js';
-import { initNicoFlow } from './nico-flow.js';
+import { initNicoFlow, organizeSpeechText, formatPromptDraft } from './nico-flow.js';
 import { createBrowserManager } from './browser-dock.js';
 import { startRunApprovals } from './run-approvals.js';
 import { showVoiceStrip } from './neural-viz.js';
@@ -38,6 +39,7 @@ import { LofiRadio, TRACKS } from './radio.js';
 
 const $ = id => document.getElementById(id);
 const { esc } = V;
+const requestNonce = () => crypto.randomUUID?.() || Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('');
 const FOOTER_TIPS = [
   'Conecte o Obsidian para incluir notas autorizadas como contexto das tarefas.',
   'Equipes com papéis claros facilitam a revisão e a passagem de trabalho entre agentes.',
@@ -81,6 +83,7 @@ function logout(msg) { key = ''; ctx.authed = false; sessionStorage.removeItem('
 
 // ---------- Derivações do estado real ----------
 ctx.projectName = () => ctx.state.projects.find(p => p.id === ctx.project)?.name || '';
+ctx.lastProjectTask = () => ctx.project && store.get('cr.last-task.' + ctx.project, '');
 ctx.projectNameOf = id => ctx.state.projects.find(p => p.id === id)?.name || '';
 ctx.rooms = () => { const ids = ctx.project ? ctx.projectAgentIds() : null; return [...new Set(ctx.state.agents.filter(a => !ids || ids.has(a.id)).map(a => a.room || 'Geral'))].sort(); };
 ctx.supervisorAgent = () => { const a = ctx.state.agents.find(x => x.id === store.get('cr.sup.' + ctx.project, '')); return a && (!ctx.project || ctx.projectAgentIds().has(a.id)) ? a : null; };
@@ -232,7 +235,7 @@ const scheduleRefresh = (ms = 350) => { clearTimeout(refreshTimer); refreshTimer
 async function refresh() {
   try {
     ctx.state = await api('state'); syncProviderNames();
-    checkDesktopNotify();
+    if (ctx.whoami !== 'device') checkDesktopNotify();
     if (!ctx.state.projects.some(p => p.id === ctx.project) && !(ctx.project === '' && store.get('cr.general', '') === '1' && ctx.state.projects.length)) setProject(ctx.state.projects[0]?.id || '', true);
     for (const f of Object.values(ctx.flows)) if (f?.id) api('flows/' + f.id).then(v => { ctx.flows[f.id] = v; render(); }).catch(() => {});
     if (ctx.detail) ctx.detail = await api('tasks/' + ctx.detail.id).catch(() => ctx.detail);
@@ -242,6 +245,7 @@ async function refresh() {
 }
 // Sessão ao vivo: com o chat aberto em um agente, acompanha a tarefa dele (a que roda agora, ou a última).
 async function refreshLive() {
+  if (ctx.whoami === 'device') return;
   const tg = ctx.ui.asstOpen ? String(V.targetOf(ctx) || '') : '';
   if (!tg.startsWith('a:')) ctx.live = null;
   else { const t = liveTaskOf(ctx.state?.runs, tg.slice(2)); ctx.live = t ? await api('tasks/' + t.id).catch(() => ctx.live?.id === t.id ? ctx.live : null) : null; }
@@ -282,7 +286,9 @@ async function stream() {
       const r = await fetch('/api/stream', { headers: { 'X-Code-Room-Key': key, ...(lastSeq ? { 'Last-Event-ID': String(lastSeq) } : {}) } });
       if (r.status === 401) { logout('Chave inválida.'); continue; }
       if (!r.ok) throw new Error('stream');
+      const reconnected = ctx.connection === 'lost';
       setConnection('live'); wait = 1000; refresh();
+      if (reconnected) void loadAsst();
       const reader = r.body.getReader(), dec = new TextDecoder(); let buf = '';
       for (;;) {
         const { value, done } = await reader.read(); if (done) break;
@@ -298,7 +304,7 @@ function handleSse(block) {
   const id = block.match(/^id: (\d+)/m)?.[1]; if (id) lastSeq = Math.max(lastSeq, Number(id));
   if (!/^event: change/m.test(block)) return;
   const data = JSON.parse(block.match(/^data: (.*)$/m)?.[1] || '{}');
-  if (data.type === 'voice_hotkey') { if (!ctx.ui.asstOpen) setChatOpen(true); setTimeout(() => actions.mic(), 60); return; }
+  if (data.type === 'voice_hotkey') { if (ctx.whoami === 'device') return; if (!ctx.ui.asstOpen) setChatOpen(true); setTimeout(() => actions.mic(), 60); return; }
   if (data.type === 'terminal_opened') { void termDock?.sync({ reveal: true }); return; }
   if (data.type === 'voice_global') { const gvo = nicoFlow?.globalVoice; if (data.action === 'start') gvo?.start(data.voiceId); else if (data.action === 'stop') gvo?.stop(data.voiceId); else gvo?.cancel(); return; }
   if (data.type === 'task' && data.to === 'completed') browserMgr?.notifyProjectUpdated(ctx.project);
@@ -308,10 +314,11 @@ function handleSse(block) {
 
 // ---------- Renderização ----------
 const VIEWS = { home: V.viewHome, room: V.viewRoom, tasks: V.viewTasks, exec: V.viewExecution, projects: V.viewProjects, teams: W.viewTeams, recipes: viewRecipes, agents: W.viewAgents, deliveries: W.viewDeliveries, skills: W.viewSkills, usage: W.viewUsage, routines: W.viewRoutines, connections: W.viewConnections, settings: W.viewSettings };
+const MOBILE_VIEWS = { home: mobileHome, tasks: mobileTasks, exec: mobileExecution, deliveries: W.viewDeliveries };
 const TITLES = { home: 'Início', room: 'Sala de agentes', tasks: 'Tarefas', exec: 'Execução', projects: 'Projetos', teams: 'Equipes', recipes: 'Receitas', agents: 'Agentes e ferramentas', deliveries: 'Entregas', skills: 'Skills', usage: 'Consumo e limites', routines: 'Rotinas', connections: 'Conexões', settings: 'Configurações' };
 function snapshotForm() {
   const out = {}, a = document.activeElement;
-  document.querySelectorAll('#view [id], #view [name], #composer-root [id], #panel [name], #panel [id]').forEach(el => { if (!('value' in el)) return; const k = el.id || (el.form?.id || '') + ':' + el.name; out[k] = el.type === 'checkbox' ? el.checked : el.value; });
+  document.querySelectorAll('#view [id], #view [name], #composer-root [id], #panel [name], #panel [id]').forEach(el => { if (el.id === 'target' || !('value' in el)) return; const k = el.id || (el.form?.id || '') + ':' + el.name; out[k] = el.type === 'checkbox' ? el.checked : el.value; });
   return { out, focus: a?.id || (a?.name ? (a.form?.id || '') + ':' + a.name : null), sel: a?.selectionStart != null ? [a.selectionStart, a.selectionEnd] : null };
 }
 function restoreForm(snap) {
@@ -321,16 +328,38 @@ function restoreForm(snap) {
 function renderLogin() { $('login').innerHTML = V.viewLogin(ctx); }
 let renderQueued = false;
 document.addEventListener('pause', e => { if (renderQueued && e.target.matches?.('.ep-media video')) { renderQueued = false; render(); } }, true);
+for (const event of ['pause', 'ended']) document.addEventListener(event, e => {
+  if (ctx.whoami === 'device' && e.target.matches?.('.dl-vid') && e.target.isConnected) render();
+}, true);
 async function linkAgents(from, to, maxHops = 3, when = 'always') { try { await api('links', { projectId: ctx.project, from, to, maxHops, when }); notify('Ligação criada: quando o primeiro terminar, o segundo continua.'); await refresh(); } catch (e) { notify(e.message, true); } }
 async function unlinkAgents(id) { if (!confirm('Remover esta ligação entre agentes?')) return; try { await api(`links/${id}/delete`, {}); await refresh(); } catch (e) { notify(e.message, true); } }
 function render() {
   if (!ctx.authed) return;
   if (canvasBusy() || [...document.querySelectorAll('.ep-media video')].some(v => !v.paused && !v.ended)) { renderQueued = true; return; }   // não interrompe arrastar nem vídeo tocando   // não redesenha no meio de um arrastar
   const snap = snapshotForm();
+  if (ctx.whoami === 'device') {
+    const top = V.topbarHtml(ctx), nav = mobileNav(ctx);
+    if (ctx.ui.deviceTopHtml !== top) { $('topbar').innerHTML = top; ctx.ui.deviceTopHtml = top; }
+    if (ctx.ui.deviceNavHtml !== nav) { $('rail').innerHTML = nav; ctx.ui.deviceNavHtml = nav; }
+    $('view').setAttribute('aria-label', ctx.view === 'home' ? 'Hoje' : TITLES[ctx.view]);
+    const video = $('view').querySelector('.dl-vid'), html = MOBILE_VIEWS[ctx.view](ctx);
+    const playing = video && !video.paused && !video.ended && ctx.view === 'deliveries' && video.dataset.delivery === ctx.ui.delSel;
+    if (!playing && ctx.ui.deviceViewHtml !== html) { $('view').innerHTML = html; ctx.ui.deviceViewHtml = html; }
+    if (!$('composer-root').querySelector('.mobile-composer')) $('composer-root').innerHTML = mobileComposer();
+    restoreForm(snap);
+    renderAsst();
+    return;
+  }
+  const agentDetails = ctx.view === 'agents' ? new Set([...$('view').querySelectorAll('.agent-card-details[open]')].map(el => el.dataset.agentDetails)) : null;
   $('topbar').innerHTML = V.topbarHtml(ctx); const pb = V.pendingBadges(ctx); $('rail').innerHTML = V.railHtml(ctx.view, pb, ctx.ui.lastBySection || {}); $('sec-tabs').innerHTML = V.sectionTabsHtml(ctx.view, pb); document.title = (pb.room ? `(${pb.room}) ` : '') + 'Code Room';
   $('view').setAttribute('aria-label', TITLES[ctx.view]);
   $('view').innerHTML = VIEWS[ctx.view](ctx);
-  $('composer-root').innerHTML = V.composerBar(ctx);
+  if (agentDetails?.size) for (const el of $('view').querySelectorAll('.agent-card-details')) el.open = agentDetails.has(el.dataset.agentDetails);
+  const composer = V.composerBar(ctx);
+  if (ctx.ui.desktopComposerHtml !== composer || $('composer-root').querySelector('.mobile-composer')) {
+    $('composer-root').innerHTML = composer;
+    ctx.ui.desktopComposerHtml = composer;
+  }
   showChatImage();
   setTimeout(updatePop, 0);
   const panel = $('panel');
@@ -420,7 +449,12 @@ async function loadOutbound() { try { ctx.outbound = await api('outbound'); } ca
 async function loadSync() { try { ctx.sync = await api('sync-ias'); } catch { ctx.sync = null; } if (ctx.view === 'connections') render(); }
 async function loadApis() { try { ctx.apis = await api('apis'); } catch { ctx.apis = null; } if (ctx.view === 'connections') render(); }
 async function loadHermes() { try { ctx.hermes = await api('hermes'); } catch { ctx.hermes = null; } if (ctx.view === 'connections') render(); }
-async function loadProviders() { try { ctx.providers = await api('providers'); } catch { ctx.providers = { catalog: [], custom: [], max: 10 }; } if (ctx.view === 'connections') render(); renderProv(); }
+async function loadProviders() {
+  try { ctx.providers = await api('providers'); }
+  catch { ctx.providers = { catalog: [], custom: [], max: 10 }; }
+  if (ctx.view === 'connections') render();
+  if (!$('prov-form')?.contains(document.activeElement)) renderProv();
+}
 function readProvForm() { const f = $('prov-form'); if (!f) return; const d = Object.fromEntries(new FormData(f)); ctx.ui.provForm = { ...(ctx.ui.provForm || emptyForm()), name: d.name || '', exe: d.exe || '', promptVia: d.promptVia || 'arg', argsText: d.argsText || '', modelFlag: d.modelFlag || '' }; }
 function renderProv() { const d = $('prov-dialog'); if (!d.open) return; $('prov-body').innerHTML = providerDialogHtml(ctx); }
 async function testProv(payload, key) {
@@ -450,6 +484,16 @@ function checkDesktopNotify() {
 let asstTimer = null;
 if (ctx.ui.asstOpen === undefined) ctx.ui.asstOpen = store.get('cr.chat', {}).open ?? false;
 function setChatOpen(v) {
+  if (ctx.whoami === 'device') {
+    ctx.ui.asstOpen = !!v;
+    if (!v) ctx.ui.cwMenu = false;
+    const nav = mobileNav(ctx);
+    if (ctx.ui.deviceNavHtml !== nav) { $('rail').innerHTML = nav; ctx.ui.deviceNavHtml = nav; }
+    $('view').inert = !!v;
+    renderAsst();
+    if (v) { loadAsst(); $('chat-head').querySelector('button')?.focus({ preventScroll: true }); }
+    return;
+  }
   ctx.ui.asstOpen = !!v; store.set('cr.chat', { open: !!v }); renderAsst(); renderMinis();
   if (v) { loadAsst(); setTimeout(() => $('mission')?.focus({ preventScroll: true }), 80); }
 }
@@ -459,14 +503,23 @@ function renderAsst() {
   ctx.ui.sent ??= store.get('cr.sent', {});
   const open = !!ctx.ui.asstOpen, nA = (ctx.asst?.messages || []).filter(m => m.role === 'assistant').length;
   if (open || ctx.ui.chatSeen == null) ctx.ui.chatSeen = nA;
-  win.hidden = !open; bubble.hidden = open; document.querySelector('.asst-btn')?.setAttribute('aria-pressed', String(open));
+  win.hidden = !open; bubble.hidden = open || ctx.whoami === 'device'; document.querySelector('.asst-btn')?.setAttribute('aria-pressed', String(open));
   const unread = !open && nA > ctx.ui.chatSeen, busy = !!(ctx.asst?.pending || ctx.asst?.briefing), bh = bubbleHtml(ctx, { unread, busy, alert: !open && (ctx.asst?.alerts || []).some(x => x.level !== 'info'), say: open ? '' : sayOf(ctx.asst, { unread }) });
   if (ctx.ui._bh !== bh) { bubble.innerHTML = bh; ctx.ui._bh = bh; } bubble.setAttribute('aria-label', unread ? 'Abrir o chat: resposta nova' : 'Abrir o chat');
   if (!open) { ctx.ui._liveFor = null; return; }
   const tgNow = String(V.targetOf(ctx) || '');
   if (ctx.ui._liveFor !== tgNow) { ctx.ui._liveFor = tgNow; ctx.live = null; refreshLive().then(renderAsst); }   // trocou de agente: busca a tarefa dele
-  const who = V.targetOf(ctx), head = chatHeaderHtml(ctx), body = who === 'assistant' ? approvalHtml(ctx) + assistantHtml({ ...ctx.asst, outbox: ctx.ui.outbox || [], pilotNoticeDismissed: store.get('cr.pilot-note-dismissed', false), folderAsk: ctx.ui.folderAsk || null, sendError: ctx.ui.asstSendError || null, folderGrant: ctx.ui.folderGrant?.thread === ctx.asst?.thread ? ctx.ui.folderGrant : null }) : targetBodyHtml(ctx);
-  if (ctx.ui._ch !== head) { $('chat-head').innerHTML = head; ctx.ui._ch = head; }
+  const device = ctx.whoami === 'device', who = V.targetOf(ctx), head = chatHeaderHtml(ctx), body = who === 'assistant' ? (device ? '' : approvalHtml(ctx)) + assistantHtml(ctx.asst ? { ...ctx.asst, outbox: ctx.ui.outbox || [], pilotNoticeDismissed: store.get('cr.pilot-note-dismissed', false), folderAsk: device ? null : ctx.ui.folderAsk || null, sendError: ctx.ui.asstSendError || null, folderGrant: !device && ctx.ui.folderGrant?.thread === ctx.asst?.thread ? ctx.ui.folderGrant : null } : null) : targetBodyHtml(ctx);
+  if (ctx.ui._ch !== head) {
+    const old = $('asst-ai-model'), prov = old && $('asst-ai-prov')?.value;
+    const draft = prov === (ctx.ui.aiProv || ctx.asst?.provider) && old ? { value: old.value, focused: old === document.activeElement, start: old.selectionStart, end: old.selectionEnd } : null;
+    $('chat-head').innerHTML = head; ctx.ui._ch = head;
+    const model = $('asst-ai-model');
+    if (draft && model) {
+      model.value = draft.value;
+      if (draft.focused) { model.focus({ preventScroll: true }); if (draft.start !== null) model.setSelectionRange(draft.start, draft.end); }
+    }
+  }
   // A conversa e a bolha de andamento são atualizadas separadamente: fase, texto parcial e tempo mudam a cada leitura
   // e não devem recriar a conversa (seleção, rolagem e cartões ficam como estão).
   const waitPart = who === 'assistant' && ctx.asst?.pending && !ctx.asst?.briefing ? waitHtml(ctx.asst) : '';
@@ -485,8 +538,8 @@ function renderAsst() {
     if (log && (atEnd || first)) log.scrollTop = log.scrollHeight;
   }
   // Enquanto o Nico responde: a barra continua livre para o rascunho, só o Enviar fica desligado.
-  const sb = $('send'); if (sb && who === 'assistant') { const wait = !!ctx.asst?.pending; sb.disabled = wait; sb.title = wait ? 'O Nico está respondendo. Escreva o rascunho; envie quando ele terminar (ou cancele a resposta).' : ''; sb.classList.toggle('waiting', wait); }
-  loadApprovalMedia();
+  const sb = $('send'); if (sb && who === 'assistant') { const wait = !!ctx.asst?.pending; sb.disabled = wait || (ctx.ui.outbox || []).some(o => o.state === 'sending'); sb.title = wait ? 'O Nico está respondendo. Escreva o rascunho; envie quando ele terminar (ou cancele a resposta).' : ''; sb.classList.toggle('waiting', wait); }
+  if (!device) loadApprovalMedia();
 }
 // Vídeo e imagens dos cartões de aprovação: busca uma vez por item (e de novo depois de 8 min, porque o endereço do arquivo é temporário).
 const cardAt = {};
@@ -519,8 +572,16 @@ ctx.skillPrefs = store.get('cr.skillPrefs', { fav: [], hide: [] });
 function skillPref(kind, name) { const p = ctx.skillPrefs, other = kind === 'fav' ? 'hide' : 'fav', has = (p[kind] || []).includes(name); p[kind] = has ? p[kind].filter(x => x !== name) : [...(p[kind] || []), name]; if (!has && kind === 'hide') p.fav = (p.fav || []).filter(x => x !== name); store.set('cr.skillPrefs', p); render(); }
 const asstBase = () => ctx.whoami === 'device' ? 'mobile/assistant' : 'assistant';
 async function loadAsst() {
-  try { ctx.asst = await api(asstBase()); ctx.asstOk = true; } catch (e) { ctx.asstOk = false; ctx.asst = { connected: [], manual: { available: true }, messages: [], threads: [], error: e.message }; if (ctx.ui.target === 'assistant') ctx.ui.target = ''; render(); }
-  speakNewReply(); renderAsst(); openAutoBrowserActs(); checkDesktopNotify(); clearTimeout(asstTimer);
+  try { ctx.asst = await api(asstBase()); ctx.asstOk = true; }
+  catch (e) {
+    if (ctx.asstOk !== true) {
+      ctx.asstOk = false;
+      ctx.asst = { connected: [], manual: { available: true }, messages: [], threads: [], error: e.message, mobile: ctx.whoami === 'device' };
+      render();
+    }
+    return;
+  }
+  renderAsst(); if (ctx.whoami !== 'device') { speakNewReply(); openAutoBrowserActs(); checkDesktopNotify(); } clearTimeout(asstTimer);
   if (ctx.asst?.pending || ctx.asst?.briefing) asstTimer = setTimeout(loadAsst, 1500);
 }
 // Envia o texto da barra do chat ao Assistente. Devolve true se foi enviado (a barra só esvazia nesse caso).
@@ -540,13 +601,29 @@ async function attachChatImage(file) {
   ctx.ui.asstImage = { name: file.name || 'print', data }; showChatImage(); notify('Print pronto. Escreva o que quer analisar e envie.');
 }
 async function askAssistant(text, { includeContext = true, extraDir = null, image = ctx.ui.asstImage?.data || null, folderDecided = false, readOnly = false, onSending = null } = {}) {
+  const device = ctx.whoami === 'device';
+  if (!text.trim() && !image) return false;
+  if ((ctx.ui.outbox || []).some(o => o.state === 'sending')) return false;
   if (!ctx.ui.asstOpen) setChatOpen(true);
-  { const wc = workspaceCommand(text); if (wc) { onSending?.(); await wc.run(); return true; } }   // “prepare meu espaço de vídeo”: aplicado na hora
-  if (!ctx.asst || !ctx.asst.desktopPath) await loadAsst();   // usa o estado que a tela já tem (só relê se ainda não chegou o essencial): a mensagem aparece na hora (antes esperava uma leitura completa)
+  if (!device) { const wc = workspaceCommand(text); if (wc) { onSending?.(); await wc.run(); return true; } }
+  else { extraDir = null; image = null; folderDecided = true; }
+  const connection = /^(?:conecte|autentique|como (?:conectar|autenticar)) (?:o )?(codex|claude(?: code)?|antigravity|gemini)[.!?]?$/i.exec(text.trim());
+  if (connection && !extraDir && !image && ctx.whoami !== 'device') {
+    const name = connection[1].toLowerCase();
+    ctx.ui.toolSel = name.startsWith('claude') ? 'claude' : name === 'codex' ? 'codex' : 'agy';
+    ctx.ui.connTab = 'ias';
+    onSending?.();
+    setChatOpen(false);
+    await go('connections');
+    notify('Confira a IA selecionada em Conexões. O login é feito no terminal oficial.');
+    return true;
+  }
+  if (!ctx.asst || (!device && !ctx.asst.desktopPath)) await loadAsst();
   if (ctx.asst?.pending) await loadAsst();   // a tela pode estar até 1,5 s atrasada: confere com o servidor antes de recusar
   if (ctx.asst?.pending) { notify('O Nico ainda está respondendo. Seu texto continua na barra: envie quando ele terminar ou use “Cancelar resposta”.'); return false; }
+  if ((ctx.ui.outbox || []).some(o => o.state === 'sending')) return false;
   const local = /^\/(status|pendencias|pendências|alethe|roteamento|aprender(?:\s+[\s\S]+)?|memorias|memórias|celular|ajuda)\s*$/i.test(text.trim());   // comandos locais não usam a IA: valem antes da apresentação
-  if (!ctx.asst?.briefed && !local) { notify('Antes, apresente o Code Room à sua IA: use o botão no chat.'); return false; }
+  if (!ctx.asst?.briefed && !local) { notify(device ? 'Conecte uma IA e prepare o Nico no computador.' : 'Antes, apresente o Code Room à sua IA: use o botão no chat.'); return false; }
   const mentioned = mentionedFolder(text, { desktop: ctx.asst?.desktopPath, downloads: ctx.asst?.downloadsPath, documents: ctx.asst?.documentsPath });
   const focusedPath = ctx.state.projects.find(p => p.id === ctx.project)?.path || '';
   const targetPath = String(mentioned || '').toLowerCase().replaceAll('/', '\\'), currentPath = focusedPath.toLowerCase().replaceAll('/', '\\').replace(/\\+$/, '');
@@ -578,6 +655,7 @@ async function sendOut(out, local = false) {
 }
 async function applyAsst(id) {
   const [m, i] = id.split(':'); const r = await api(asstBase() + '/apply', { messageId: m, index: Number(i) }); ctx.asst = r.status;
+  renderAsst();
   if (r.projectId) { await refresh(); setProject(r.projectId, true); } else await refresh();
   if (r.view) await go(r.view); if (r.browserUrl) browserMgr?.openUrl(r.browserUrl, { newTab: true }); renderAsst(); return r;
 }
@@ -590,7 +668,7 @@ function openAutoBrowserActs() {
 async function loadAiModels(provider) {
   if (!provider || ctx.ui.aiModels?.[provider]) return;
   let info = { models: [], efforts: [] }; try { info = await api('models?provider=' + encodeURIComponent(provider)); } catch {}
-  ctx.ui.aiModels = { ...(ctx.ui.aiModels || {}), [provider]: info }; if (ctx.ui.aiOpen) { const keep = { model: $('asst-ai-model')?.value }; renderAsst(); if (keep.model != null && $('asst-ai-model')) $('asst-ai-model').value = keep.model; }
+  ctx.ui.aiModels = { ...(ctx.ui.aiModels || {}), [provider]: info }; if (ctx.ui.aiOpen) renderAsst();
 }
 async function asstCall(path, body) { let ok = true; asstCall.lastError = null; try { ctx.asst = (await api(asstBase() + '/' + path, body || {})) ; if (ctx.asst.status) ctx.asst = ctx.asst.status; } catch (e) { ok = false; asstCall.lastError = e.message; if (path !== 'ask') notify(e.message, true); } renderAsst(); clearTimeout(asstTimer); if (ctx.asst?.pending || ctx.asst?.briefing) asstTimer = setTimeout(loadAsst, 1500); return ok; }
 async function loadUpdates() { try { ctx.updates = await api('updates'); render(); } catch {} }
@@ -716,6 +794,18 @@ function workspaceCommand(text) {
 }
 window.crGo = v => go(v);   // usado pelos roteiros de interface para ir direto a uma página
 async function go(view) {
+  if (ctx.whoami === 'device') {
+    if (!mobilePages.includes(view)) { notify('Abra essa tela no computador.'); return; }
+    setChatOpen(false);
+    ctx.view = view;
+    if (view === 'deliveries') await loadSelectedDelivery();
+    else if (view === 'tasks') void refresh();
+    if (ctx.view !== view) return;
+    render();
+    $('view').focus({ preventScroll: true });
+    window.scrollTo(0, 0);
+    return;
+  }
   { const sec = V.sectionOf(view); if (sec) (ctx.ui.lastBySection ||= {})[sec[0]] = view === 'exec' ? 'tasks' : view; }
   ctx.view = view; closeDrawer(); ctx.ui.panel = null; ctx.ui.whoOpen = false; ctx.ui.routineMenu = null;
   if (window.innerWidth <= 900 && browserMgr?.isOpen()) browserMgr.toggleDock(false);
@@ -738,7 +828,7 @@ function setProject(id, silent) {
   if (!silent) store.set('cr.general', id ? '' : '1');   // “Todos os projetos (geral)” é uma escolha da pessoa: a atualização da tela não a troca pelo primeiro projeto
   const target = ctx.ui.target || '';
   if (id && ((target.startsWith('a:') && !ctx.projectAgentIds().has(target.slice(2))) || (target.startsWith('t:') && !ctx.projectTeamIds().has(target.slice(2))) || (target === 's' && !ctx.supervisorAgent()))) ctx.ui.target = 'assistant';
-  if (!silent) { ctx.detail = null; loadSkills(); }
+  if (!silent) { ctx.detail = null; if (ctx.whoami !== 'device') loadSkills(); }
   ws?.projectChanged();
 }
 async function loadAgentLibrary() { try { ctx.agentLibrary = await api('agents/library'); render(); } catch {} }
@@ -753,7 +843,23 @@ async function loadRefs(id) { try { ctx.workDirs = await api(`projects/${id}/wor
 async function loadContext(id) { ctx.refs = null; loadRefs(id); ctx.gitInfo = null; ctx.githubInfo = null; loadGit(id, true); try { ctx.projectContext = await api(`projects/${id}/context`); render(); } catch {} }
 // Git do projeto: carrega o estado do repositório (e, se o GitHub CLI estiver logado, PRs e verificações) ao abrir o painel do projeto ou as Entregas.
 async function loadGit(id, withHub) { if (!id) return; try { ctx.gitInfo = await api(`projects/${id}/git`); } catch { ctx.gitInfo = { available: false, repo: false }; } if (withHub && ctx.gitInfo?.repo) { try { ctx.githubInfo = await api(`projects/${id}/github`); } catch { ctx.githubInfo = null; } } else if (withHub) ctx.githubInfo = null; if (ctx.ui.panel === 'context' || ctx.view === 'deliveries') render(); }
-async function loadChecks(force) { if (ctx.checks && !force) return true; try { ctx.checks = await api('connectors/check'); render(); return true; } catch { return false; } }
+const checkingConnectors = new Map();
+function loadChecks(force, provider = '') {
+  if (ctx.checks && !force && !provider) return Promise.resolve(true);
+  if (checkingConnectors.has(provider)) return checkingConnectors.get(provider);
+  const before = ctx.checks || [];
+  const request = api('connectors/check' + (provider ? '?provider=' + encodeURIComponent(provider) : '')).then(rows => {
+    const results = new Map((ctx.checks || []).filter(row => provider || !before.includes(row)).map(row => [row.id, row]));
+    for (const row of rows) {
+      if (provider || !results.has(row.id) || before.includes(results.get(row.id))) results.set(row.id, row);
+    }
+    ctx.checks = [...results.values()];
+    render();
+    return true;
+  }).catch(() => false).finally(() => checkingConnectors.delete(provider));
+  checkingConnectors.set(provider, request);
+  return request;
+}
 async function loadModules() { try { ctx.modules = await api('modules'); render(); } catch {} }
 async function loadPublish() { try { ctx.publish = await api('publish/status'); if (['connections', 'routines'].includes(ctx.view)) render(); } catch {} }
 async function loadLimits() { try { ctx.limits = await api('usage/limits'); if (ctx.view === 'usage') render(); } catch {} }
@@ -769,11 +875,34 @@ async function pairWith(code) {
   ctx.ui.loginError = ''; await start();
 }
 async function loadStorage() { try { ctx.storage = await api('storage'); render(); } catch {} }
-async function openTask(id, tab) { ctx.execTab = tab || 'resumo'; ctx.detail = await api('tasks/' + id); await go('exec'); }
+async function openTask(id, tab) {
+  const detail = await api('tasks/' + id);
+  ctx.execTab = tab || 'resumo';
+  ctx.detail = detail;
+  if (detail.project?.id) store.set('cr.last-task.' + detail.project.id, id);
+  await go('exec');
+}
+async function loadSelectedDelivery() {
+  const items = W.deliveryList(ctx), review = ctx.ui.delFilter === 'review';
+  const shown = review ? items.filter(i => i.task.status === 'completed' && !i.task.review && V.needsDeliveryApproval(ctx, i.task)) : items;
+  const visible = shown.length ? shown : items;
+  const selected = visible.find(i => i.key === ctx.ui.delSel) || W.deliveryGroups(visible)[0]?.main[0];
+  if (selected) await selectDelivery(selected.key);
+}
 async function selectDelivery(k, silent) {
-  ctx.ui.delSel = k; ctx.ui.delText = null; const [id, path] = k.split('|');
-  try { ctx.ui.delDetail = await api('tasks/' + id); const f = ctx.ui.delDetail.deliverables.files.find(x => x.path === path); if (f?.url && W.TEXT_EXTS.includes(path.split('.').pop().toLowerCase())) fetch(f.url).then(r => r.text()).then(t => { ctx.ui.delText = t.slice(0, 60000); render(); }).catch(() => {}); } catch {}
+  if (ctx.whoami === 'device' && ctx.ui.delSel !== k) { ctx.ui.reviewNote = ''; if ($('review-note')) $('review-note').value = ''; }
+  ctx.ui.delSel = k; ctx.ui.delText = null; ctx.ui.delDetail = null; ctx.ui.delError = false;
+  if (!silent) render();
+  const [id, path] = k.split('|');
+  const detail = await api('tasks/' + id).catch(() => null);
+  if (ctx.ui.delSel !== k) return;
+  ctx.ui.delDetail = detail; ctx.ui.delError = !detail;
   render();
+  const f = detail?.deliverables?.files?.find(x => x.path === path);
+  if (f?.url && W.TEXT_EXTS.includes(path.split('.').pop().toLowerCase())) {
+    const body = await fetch(f.url).then(r => r.ok ? r.text() : null).catch(() => null);
+    if (ctx.ui.delSel === k) { ctx.ui.delText = body?.slice(0, 60000) ?? 'Não foi possível carregar o texto.'; render(); }
+  }
 }
 // Clicar em um agente (sem arrastar) abre um menu pequeno: mencionar no chat (@Nome) ou ver os detalhes.
 function closeAgentMenu() { const m = $('agent-menu'); if (m) m.remove(); ctx.ui.bubble = null; ctx.liveBubble = null; }
@@ -817,7 +946,33 @@ const limitsPost = async patch => { const l = ctx.state.limits || {}; await api(
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 
 // ---------- Ações ----------
+let draftFormatUndo = null;
 const actions = {
+  'ws-resume-task': async () => {
+    const id = ctx.lastProjectTask();
+    if (!id) return notify('Abra uma tarefa deste projeto para poder retomá-la por aqui.');
+    ctx.ui.wsMenu = false;
+    await openTask(id);
+  },
+  'draft-format': (kind, button) => {
+    const box = $('mission');
+    if (!box?.value.trim()) return notify('Dite ou escreva algo no rascunho primeiro.');
+    if (kind === 'undo') {
+      if (draftFormatUndo?.formatted !== box.value || draftFormatUndo.project !== ctx.project) return notify('O formato só pode ser desfeito antes de editar o resultado.');
+      box.value = draftFormatUndo.original;
+      draftFormatUndo = null;
+    } else {
+      const original = box.value;
+      const formatted = kind === 'list' ? organizeSpeechText(original, { format: 'list' }) : formatPromptDraft(original);
+      if (!formatted || formatted === original) return;
+      if (formatted.length > box.maxLength) return notify('O texto formatado excede o limite do rascunho.', true);
+      draftFormatUndo = { original, formatted, project: ctx.project };
+      box.value = formatted;
+    }
+    button?.closest('details')?.removeAttribute('open');
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+    box.focus();
+  },
   agent: id => openDrawer(id), task: (id, el) => openTask(id, el?.dataset.tab), tab: id => { ctx.execTab = id; render(); },
   'asst-task': (id, el) => openTask(id, el?.dataset.tab || 'arquivos'),
   'close-drawer': closeDrawer, dismiss: id => { dismissed.add(id); store.set('cr.dismissed', [...dismissed].slice(-200)); render(); }, who: () => { ctx.ui.whoOpen = !ctx.ui.whoOpen; render(); }, logout: () => logout(), 'show-key': () => { const v = $('access-key')?.value; ctx.ui.showKey = !ctx.ui.showKey; renderLogin(); if ($('access-key')) $('access-key').value = v || ''; $('access-key')?.focus(); },
@@ -1072,10 +1227,40 @@ const actions = {
   },
   'tool-sel': id => { ctx.ui.toolSel = id; render(); }, 'tool-help': id => { ctx.ui.toolSel = id; ctx.ui.agentsTab = 'tools'; render(); },
   'test-tool': async id => { await loadChecks(true); const i = ctx.checks?.find(c => c.id === id); notify(i?.installed ? `${V.PROVIDER[id]}: ${i.version || 'versão indisponível'} · login ${i.authenticated == null ? 'não verificado' : i.authenticated ? 'ativo' : 'inativo'}.` : `${V.PROVIDER[id]} não encontrado.`, !i?.installed); },
-  'connector-login': async id => { const r = await api('connectors/login', { provider: id }); notify(`Terminal aberto para entrar no ${V.PROVIDER[id] || id}. Conclua o login no fluxo oficial e depois verifique a conexão.`); return r; },
+  'connector-login': async id => {
+    const logins = ctx.ui.connectorLogin ||= {};
+    if (logins[id] === 'opening') return;
+    ctx.ui.toolSel = id;
+    logins[id] = 'opening'; render();
+    try {
+      const r = await api('connectors/login', { provider: id });
+      logins[id] = 'waiting';
+      notify(`Conclua o login do ${V.PROVIDER[id] || id} no terminal oficial.`);
+      return r;
+    } catch (error) { delete logins[id]; throw error; }
+    finally { render(); }
+  },
   // Testar resposta: pedido mínimo à IA (gasta uma resposta curta). O resultado fica na tela até o próximo teste.
   'connector-test': async (id, el) => { const model = el?.dataset?.model || '', write = el?.dataset?.write === 'true', key = write ? `${id}:write` : id; ctx.ui.respTest = { ...(ctx.ui.respTest || {}), [key]: { running: true } }; render(); let r; try { r = await api('connectors/test', { provider: id, model, write }); } catch (e) { r = { ok: false, error: e.message }; } ctx.ui.respTest[key] = r; render(); notify(r.ok ? write ? `${V.PROVIDER[id] || id} criou e conferiu o arquivo de teste.` : `${V.PROVIDER[id] || id} respondeu em ${Math.round((r.ms || 0) / 1000)} s${r.model ? ` (modelo ${r.model})` : ''}.` : `${V.PROVIDER[id] || id} ${write ? 'não criou o arquivo' : 'não respondeu'}: ${r.error}${r.hint ? ' ' + r.hint : ''}`, !r.ok); return r; },
-  'connector-check': async () => { ctx.ui.toolChecking = true; render(); ctx.checks = null; const ok = await loadChecks(true); ctx.ui.toolChecking = false; render(); notify(ok ? 'Detecção de ferramentas atualizada.' : 'Não foi possível atualizar a detecção. Verifique se o Code Room está conectado.', !ok); },
+  'connector-check': async id => {
+    if (!id) {
+      ctx.ui.toolChecking = true; render();
+      const ok = await loadChecks(true);
+      ctx.ui.toolChecking = false; render();
+      notify(ok ? 'Detecção de ferramentas atualizada.' : 'Não foi possível atualizar a detecção.', !ok);
+      return;
+    }
+    const checking = ctx.ui.connectorChecking ||= {};
+    if (checking[id]) return;
+    ctx.ui.toolSel = id;
+    checking[id] = true; render();
+    const ok = await loadChecks(true, id);
+    delete checking[id];
+    const ready = ok && ctx.checks?.some(row => row.id === id && row.authenticated === true);
+    if (ready && ctx.ui.connectorLogin) delete ctx.ui.connectorLogin[id];
+    render();
+    notify(!ok ? 'Não foi possível verificar a IA.' : ready ? `${V.PROVIDER[id] || id} conectado.` : 'Login ainda não confirmado. Conclua no terminal ou verifique novamente.', !ok);
+  },
   copy: async id => { try { await navigator.clipboard.writeText(id); notify('Comando copiado. Cole no terminal.'); } catch { notify('Não foi possível copiar: selecione o texto manualmente.', true); } },
   'project-delete': async id => { const p = ctx.state.projects.find(x => x.id === id); if (!p || !confirm(`Excluir o projeto “${p.name}” do Code Room?
 
@@ -1111,7 +1296,7 @@ Os agentes dela continuam existindo; só a equipe (papéis e ordem) é apagada. 
   'fj-delete': async id => { const j = ctx.state.folderJobs.find(x => x.id === id); if (!j || !confirm(`Remover a pasta de entrada “${j.name}”? Os arquivos e as tarefas ficam como estão.`)) return; await api(`folderjobs/${id}/delete`, {}); await refresh(); },
   'notice-seen': async id => { await api('notices/seen', { id }); await refresh(); },
   'notice-open': async (id, b) => { await api('notices/seen', { id }); ctx.ui.fjOpen = b?.dataset.job || null; await refresh(); await go('routines'); },
-  'prov-open': async () => { ctx.ui.provForm = emptyForm(); ctx.ui.provTest = {}; ctx.ui.provCli = {}; if (!ctx.providers) await loadProviders(); $('prov-dialog').showModal(); renderProv(); loadProviders(); },
+  'prov-open': async () => { ctx.ui.provForm = emptyForm(); ctx.ui.provTest = {}; ctx.ui.provCli = {}; if (!ctx.providers) await loadProviders(); $('prov-dialog').showModal(); renderProv(); },
   'prov-close': () => { $('prov-dialog').close(); },
   'prov-pick': key => { const c = ctx.providers?.catalog?.find(x => x.key === key); if (!c) return; ctx.ui.provForm = formFromCatalog(c); ctx.ui.provTest = { ...(ctx.ui.provTest || {}), form: null }; renderProv(); },
   'prov-add-catalog': async key => { const c = ctx.providers?.catalog?.find(x => x.key === key); if (!c || c.added) return; ctx.providers = await api('providers', payloadFromForm(formFromCatalog(c))); await refresh(); renderProv(); notify(`${c.name} foi adicionada. Agora entre na conta da CLI e teste uma resposta antes de usá-la em agentes.`); },
@@ -1128,6 +1313,23 @@ Os agentes dela continuam existindo; só a equipe (papéis e ordem) é apagada. 
   'nico-pip': () => nicoFlow?.openPip(),
   'chat-open': () => setChatOpen(true),
   'chat-min': () => setChatOpen(false),
+  'device-nico': () => setChatOpen(!ctx.ui.asstOpen),
+  'opts-close': () => { ctx.ui.optsOpen = false; render(); $('composer-root').querySelector('.nico-tools summary, [data-act="opts"]')?.focus(); },
+  'device-review': () => { ctx.ui.delFilter = 'review'; return go('deliveries'); },
+  'device-cancel': id => { if (confirm('Cancelar esta tarefa?')) return actions.cancel(id); },
+  'device-task-delivery': async id => { const item = W.deliveryGroups(W.deliveryList(ctx).filter(i => i.task.id === id))[0]?.main[0]; if (item) { ctx.ui.delFilter = 'all'; ctx.ui.delSel = item.key; await go('deliveries'); } },
+  'device-review-time': () => {
+    const video = $('view').querySelector('.dl-vid'), note = $('review-note');
+    if (!video || !note || !Number.isFinite(video.currentTime)) return;
+    const seconds = Math.floor(video.currentTime);
+    const time = [Math.floor(seconds / 60), seconds % 60].map(n => String(n).padStart(2, '0')).join(':');
+    const prefix = `[${time}] `;
+    const start = note.selectionStart, end = note.selectionEnd;
+    if (note.value.length - (end - start) + prefix.length > note.maxLength) return notify('Reduza o texto para inserir o tempo.', true);
+    note.setRangeText(prefix, start, end, 'end');
+    note.dispatchEvent(new Event('input', { bubbles: true }));
+    note.focus({ preventScroll: true });
+  },
   'asst-thread-rename': id => { ctx.ui.renameId = id; renderAsst(); const i = document.querySelector('.cw-rename'); if (i) { i.focus(); i.select(); } },
   'fix-with-ai': async id => {
     let t = (ctx.detail?.id === id ? ctx.detail : null) || ctx.state.runs.find(x => x.id === id); if (!t) return;
@@ -1282,10 +1484,10 @@ Diga a causa em uma ou duas frases. Se a causa tiver correção dentro do Code R
   'ctx-prop-accept': async id => { const text = $('prop-' + id)?.value; ctx.projectContext = await api(`projects/${ctx.ui.panelId}/context/proposals/${id}/accept`, { text }); notify('Decisão adicionada ao contexto do projeto.'); render(); },
   'ctx-prop-dismiss': async id => { ctx.projectContext = await api(`projects/${ctx.ui.panelId}/context/proposals/${id}/dismiss`, {}); render(); },
   'pend-open': async k => { ctx.ui.delFilter = 'review'; await go('deliveries'); await selectDelivery(k); },
-  'del-filter': id => { ctx.ui.delFilter = id === 'review' ? 'review' : 'all'; render(); },
+  'del-filter': id => { ctx.ui.delFilter = id === 'review' ? 'review' : 'all'; if (ctx.whoami === 'device') void loadSelectedDelivery(); render(); },
   approve: async () => { const [id] = ctx.ui.delSel.split('|'); const r = await api(`tasks/${id}/approve`, { note: $('review-note')?.value || '' }); ctx.ui.reviewNote = ''; notify(approvedMsg(r)); await refresh(); },
   'review-pull': async () => { const [id] = ctx.ui.delSel.split('|'); const r = await api(`tasks/${id}/reviewer-notes`); if (!r.text) { notify('O revisor não listou problemas para esta entrega.'); return; } ctx.ui.reviewNote = r.text; const ta = $('review-note'); if (ta) { ta.value = r.text; ta.dispatchEvent(new Event('input', { bubbles: true })); ta.scrollIntoView({ block: 'center' }); } notify(`Pontos de ${r.reviewer || 'o revisor'} colocados no campo. Confira e clique em Solicitar ajustes.`); },
-  'request-changes': async () => { const [id] = ctx.ui.delSel.split('|'), fb = ($('review-note')?.value || '').trim(); if (!fb) throw new Error('Descreva o ajuste.'); const t = await api(`tasks/${id}/request-changes`, { feedback: fb, requestId: crypto.randomUUID() }); ctx.ui.reviewNote = ''; notify('Pedido de ajuste enviado como nova tarefa.'); await refresh(); await openTask(t.id); },
+  'request-changes': async () => { const [id] = ctx.ui.delSel.split('|'), fb = ($('review-note')?.value || '').trim(); if (!fb) throw new Error('Descreva o ajuste.'); const t = await api(`tasks/${id}/request-changes`, { feedback: fb, requestId: requestNonce() }); ctx.ui.reviewNote = ''; notify('Pedido de ajuste enviado como nova tarefa.'); await refresh(); await openTask(t.id); },
   'rm-worktree': async id => { if (!confirm('Remover o worktree e a branch desta tarefa? As mudanças que não foram integradas serão perdidas.')) return; await api('tasks/' + id + '/worktree/remove', {}); notify('Worktree removido.'); ctx.detail = await api('tasks/' + id); render(); },
   changes: async id => { const t = await api('tasks/' + id); $('changes-body').innerHTML = W.changesDialog(ctx, t); $('changes-dialog').showModal(); },
   'yt-connect': async () => { try { const r = await api('publish/google/connect', {}); window.open(r.url, '_blank', 'noopener'); notify('Autorize no navegador e volte para cá. Esta tela atualiza sozinha.'); const t0 = Date.now(), poll = setInterval(async () => { await loadPublish(); if (ctx.publish?.google?.connected || Date.now() - t0 > 180000) clearInterval(poll); }, 3000); } catch (e) { notify(e.message, true); } },
@@ -1374,6 +1576,7 @@ document.addEventListener('keydown', e => {
     if (ctx.ui.onb.mode === 'tour' && e.key === 'ArrowRight') { e.preventDefault(); return actions['onb-next'](); }
     if (ctx.ui.onb.mode === 'tour' && e.key === 'ArrowLeft') { e.preventDefault(); return actions['onb-back'](); }
   }
+  if (e.key === 'Escape' && ctx.ui.optsOpen && $('chat').contains(e.target)) { e.preventDefault(); actions['opts-close'](); return; }
   if (e.key === 'Escape') { if (!$('drawer').hidden) closeDrawer(); else if (ctx.ui.panel) { ctx.ui.panel = null; render(); } else if (ctx.ui.whoOpen) { ctx.ui.whoOpen = false; render(); } else if (browserMgr?.isOpen()) browserMgr.toggleDock(false); }
   if (e.target.id === 'home-list-input' && e.key === 'Enter') { e.preventDefault(); actions['home-list-add'](); return; }
   if (e.target.id === 'mission' && e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); $('composer').requestSubmit(); }
@@ -1384,7 +1587,7 @@ document.addEventListener('change', async e => {
   const t = e.target;
   try {
     if (t.id === 'asst-image-file') { if (t.files?.[0]) await attachChatImage(t.files[0]); t.value = ''; return; }
-    if (t.id === 'project-select') { setProject(t.value); render(); }
+    if (t.id === 'project-select') { setProject(t.value); if (ctx.whoami === 'device' && ctx.view === 'deliveries') void loadSelectedDelivery(); render(); }
     else if (t.id === 'api-service') { ctx.ui.apiForm = { ...(ctx.ui.apiForm || {}), service: t.value }; render(); }
     else if (t.id === 'social-net') { ctx.ui.socialForm = { ...(ctx.ui.socialForm || {}), network: t.value }; render(); }
     else if (t.id === 'git-auto') { api('git/config', { autoCommit: t.checked }).then(c => { if (ctx.gitInfo) ctx.gitInfo.config = c; notify(c.autoCommit ? 'Ao aprovar uma entrega, o Code Room cria um commit local com os arquivos dela.' : 'Commit automático desligado.'); }).catch(e => { t.checked = !t.checked; notify(e.message, true); }); }
@@ -1432,7 +1635,12 @@ document.addEventListener('submit', async e => {
       const text = String(new FormData(f).get('prompt') || '').trim(), projectId = String(new FormData(f).get('projectId') || ''); if (!text) return;
       if (projectId !== ctx.project) { setProject(projectId); render(); }
       ctx.ui.target = 'assistant';
-      if (await askAssistant(text)) { ctx.ui.homeList = []; ctx.ui.homeTpl = ''; ctx.ui.homeListOpen = false; render(); const ta = $('home-mission'); if (ta) ta.value = ''; }
+      if (await askAssistant(text, { onSending: () => {
+        const draft = $('home-mission');
+        if (draft?.value.trim() === text) draft.value = '';
+      } })) {
+        ctx.ui.homeList = []; ctx.ui.homeTpl = ''; ctx.ui.homeListOpen = false; render();
+      }
       return;
     }
     if (fid === 'hermes-form') {   // servidor do Hermes: o servidor valida de novo tudo o que chega
@@ -1449,11 +1657,27 @@ document.addEventListener('submit', async e => {
     }
     if (fid === 'composer') {
       if (dictation?.listening) dictation.stop(); cancelSpeech(window);   // ao enviar, para de ouvir e de falar
-      let target = $('target').value, text = $('mission').value.trim(); const criteria = lines($('criteria')?.value), requestId = crypto.randomUUID(), skillIds = [];
+      let target = $('target').value, text = $('mission').value.trim(); const criteria = lines($('criteria')?.value), requestId = requestNonce(), skillIds = [];
       // "@Agente" no começo escolhe quem executa; "/skill" em qualquer ponto anexa a skill (vale para qualquer agente)
       const mm = text.match(/^@([\w.:À-ÿ-]+)\s+/), mentioned = mm && ctx.state.agents.find(a => a.name.replace(/\s+/g, '_').toLowerCase() === mm[1].toLowerCase() && (!ctx.project || ctx.projectAgentIds().has(a.id)));
-      if (mentioned) { target = 'a:' + mentioned.id; text = text.slice(mm[0].length).trim(); }
-      if (target === 'assistant') { if (await askAssistant(text || (ctx.ui.asstImage ? 'Analise este print e me ajude a resolver o problema.' : ''), { extraDir: ctx.ui.asstExtraDir, onSending: () => { $('mission').value = ''; } })) { $('mission').value = ''; ctx.ui.asstImage = null; showChatImage(); ctx.ui.asstExtraDir = null; const btn = document.querySelector('[data-act="asst-extra-dir"]'); if (btn) { btn.title = 'Autorizar pasta extra nesta tarefa'; btn.setAttribute('aria-pressed', 'false'); } } return; }
+      if (mentioned && ctx.whoami !== 'device') { target = 'a:' + mentioned.id; text = text.slice(mm[0].length).trim(); }
+      if (target === 'assistant') {
+        const image = ctx.ui.asstImage, extraDir = ctx.ui.asstExtraDir;
+        if (await askAssistant(text || (image ? 'Analise este print e me ajude a resolver o problema.' : ''), {
+          extraDir, image: image?.data || null, onSending: () => {
+            const draft = $('mission');
+            if (draft?.value.trim() === text) draft.value = '';
+          },
+        })) {
+          if (ctx.ui.asstImage === image) { ctx.ui.asstImage = null; showChatImage(); }
+          if (ctx.ui.asstExtraDir === extraDir) {
+            ctx.ui.asstExtraDir = null;
+            const btn = document.querySelector('[data-act="asst-extra-dir"]');
+            if (btn) { btn.title = 'Autorizar pasta extra nesta tarefa'; btn.setAttribute('aria-pressed', 'false'); }
+          }
+        }
+        return;
+      }
       let projId = ctx.project; const px = extractProject(text, ctx.state.projects); if (px.project) { projId = px.project.id; text = px.text; } else if (px.ambiguous) throw new Error('Mais de um projeto combina com o # que você escreveu. Escreva o nome inteiro.');
       for (const m of text.matchAll(/(?:^|\s)\/([\w.:-]+)/g)) { const s = skillChoices(m[1], true)[0]; if (s && !skillIds.includes(s.id)) skillIds.push(s.id); }
       if (skillIds.length && !target.startsWith('a:')) notify('As skills com "/" valem para agente individual; neste modo elas foram ignoradas.', true);
@@ -1523,7 +1747,7 @@ document.addEventListener('submit', async e => {
     else if (fid === 'recipe-form') { await api('recipes', readRecipeForm(f)); ctx.ui.panel = null; ctx.ui.recipeDraft = null; notify('Receita salva.'); await refresh(); }
     else if (fid === 'recipe-run-form') { const d = Object.fromEntries(new FormData(f)); await api(`recipes/${d.rid}/run`, { objective: d.objective }); ctx.ui.panel = null; notify('Rodada iniciada.'); await refresh(); }
     else if (fid === 'fj-form') { readFjForm(); const j = await api('folderjobs', payloadFromJobForm(ctx.ui.fjForm)); $('fj-dialog').close(); ctx.ui.fjOpen = j.id; await refresh(); notify(j.counts.total ? `${j.counts.total} arquivo(s) encontrados. O lote começou.` : 'Pasta de entrada criada. Ponha os arquivos nela.'); }
-    else if (fid === 'prov-form') { readProvForm(); ctx.providers = await api('providers', payloadFromForm(ctx.ui.provForm)); $('prov-dialog').close(); await refresh(); notify('Configuração da CLI salva. Entre na conta e teste a resposta antes de usar em um agente.'); }
+    else if (fid === 'prov-form') { readProvForm(); ctx.providers = await api('providers', payloadFromForm(ctx.ui.provForm)); $('prov-dialog').close(); render(); await refresh(); notify('Configuração da CLI salva. Entre na conta e teste a resposta antes de usar em um agente.'); }
     else if (fid === 'obs-form') {   // vínculo com o Obsidian: o servidor valida de novo tudo (cofre, pastas e caminhos)
       const byProject = {}; for (const el of f.querySelectorAll('[data-obs-proj]')) if (el.value.trim()) byProject[el.dataset.obsProj] = el.value.trim();
       ctx.obsidian = await api('obsidian/config', { enabled: $('obs-enabled').checked, vault: $('obs-vault').value, exclude: $('obs-exclude').value.split(',').map(x => x.trim()).filter(Boolean), allowWrite: f.querySelector('input[name=obs-mode]:checked')?.value === 'write', writeFolder: $('obs-wfolder').value, byProject });
@@ -1531,7 +1755,7 @@ document.addEventListener('submit', async e => {
     }
     else if (fid === 'routine-form') { await saveRoutine(); ctx.ui.panel = null; notify('Rotina salva.'); render(); }
   } catch (err) { notify(err.message, true); if (fid === 'login-form') { ctx.ui.loginError = err.message; renderLogin(); } }
-  finally { if ($('send')) $('send').disabled = V.targetOf(ctx) === 'assistant' ? !!ctx.asst?.pending : !(ctx.project && ctx.state.agents.length); }
+  finally { if ($('send')) $('send').disabled = V.targetOf(ctx) === 'assistant' ? !!ctx.asst?.pending || (ctx.ui.outbox || []).some(o => o.state === 'sending') : !(ctx.project && ctx.state.agents.length); }
 });
 
 // Modelos e níveis de esforço que a IA escolhida aceita (lista vem do servidor; a pessoa ainda pode digitar outro modelo).
@@ -1586,6 +1810,10 @@ for (const [id, d] of [['retry-cancel', 'confirm-dialog'], ['flowtest-cancel', '
 document.addEventListener('visibilitychange', () => {
   applyPrefs();
 });
+window.addEventListener('focus', () => {
+  const id = ctx.ui.toolSel;
+  if (ctx.authed && ctx.view === 'connections' && ctx.ui.connectorLogin?.[id] === 'waiting') void actions['connector-check'](id);
+});
 matchMedia('(prefers-reduced-motion: reduce)').addEventListener?.('change', applyPrefs);
 
 // ---------- Autocompletar do chat: "/" lista as skills instaladas, "@" lista os agentes ----------
@@ -1607,7 +1835,7 @@ function tokenAtCaret() {
 }
 function updatePop() {
   const t = tokenAtCaret(), old = $('slash-pop'), box = document.querySelector('#composer-root .composer');
-  if (!t || !box) { old?.remove(); pop = null; return; }
+  if (!t || !box || ctx.whoami === 'device') { old?.remove(); pop = null; return; }
   const items = t.ch === '/'
     ? skillChoices(t.q).map(s => ({ label: '/' + s.name, hint: s.description.slice(0, 90), insert: '/' + s.name + ' ' }))
     : t.ch === '#' ? ctx.state.projects.filter(p => !t.q || p.name.toLowerCase().includes(t.q.replace(/_/g, ' '))).slice(0, 8).map(p => ({ label: '#' + p.name, hint: p.area || 'Projeto', insert: projectToken(p.name) + ' ' }))
@@ -1645,21 +1873,22 @@ browserMgr = createBrowserManager({
   getCtx: () => { ctx.ui.browserOpen = browserMgr?.isOpen() || false; return ctx; },
   notify,
   onStateChange: () => { ctx.ui.browserOpen = browserMgr?.isOpen() || false; render(); },
-  onTweak: async ({ url, title, viewport, note }) => {
+  onTweak: ({ page, title, viewport, note, scene, time, region }) => {
     const vpLbl = { desktop: 'Desktop', mobile: 'Celular 390×844', vertical: 'Vertical 9:16' }[viewport] || viewport;
-    const rel = url.startsWith('/live/') ? decodeURIComponent(url.split('/').slice(4).join('/')) : title;
-    const objective = `Ajuste visual na tela aberta no Navegador Interno (${rel} · modo ${vpLbl}): ${note}\nMantenha o restante intacto. Assim que salvar o arquivo, a aba ao vivo vai recarregar automaticamente.`;
-    const inP = ctx.project ? ctx.projectAgentIds() : new Set();
-    const lastWriterId = (ctx.state?.runs || []).find(r => r.project?.id === ctx.project && r.agent?.mode === 'write')?.agent?.id;
-    const writer = (ctx.state?.agents || []).find(a => a.id === lastWriterId && inP.has(a.id)) || (ctx.state?.agents || []).find(a => a.mode === 'write' && (!ctx.project || inP.has(a.id)));
-    if (ctx.project && writer) {
-      await api('tasks', { projectId: ctx.project, agentId: writer.id, requestId: crypto.randomUUID(), objective });
-      notify(`Ajuste enviado para ${writer.name}! A aba recarregará sozinha ao concluir.`);
-      await refresh();
-    } else {
-      setChatOpen(true);
-      await askAssistant(objective);
-    }
+    const context = [`Prévia: ${page || title} · ${vpLbl}`, scene && `Cena ou tela: ${scene}`, time && `Tempo: ${time}`, region && `Região: ${region}`].filter(Boolean);
+    const draft = [`Ajuste solicitado: ${note}`, ...context, 'Preserve o restante da entrega.'].join('\n');
+    ctx.ui.target = 'assistant';
+    setChatOpen(true);
+    render();
+    const box = $('mission');
+    if (!box) return;
+    const next = [box.value.trim(), draft].filter(Boolean).join('\n\n');
+    if (next.length > box.maxLength) return notify('O rascunho está cheio. Libere espaço e prepare o ajuste novamente.', true);
+    box.value = next;
+    box.focus();
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+    notify('Ajuste no rascunho do Nico. Revise antes de enviar.');
+    return true;
   },
 });
 nicoFlow = initNicoFlow({
@@ -1675,14 +1904,23 @@ nicoFlow = initNicoFlow({
 let started = false;
 async function start() {
   try {
-    const [st, who] = await Promise.all([api('state'), api('whoami').catch(() => ({ level: 'master' }))]);
+    const [st, who] = await Promise.all([api('state'), api('whoami')]);
     ctx.state = st; ctx.whoami = who.level; ctx.authed = true;
+    const device = who.level === 'device';
+    $('shell').classList.toggle('device-ui', device);
+    if (device) { ctx.view = 'home'; ctx.ui.asstOpen = false; ctx.ui.panel = null; ctx.ui.deviceViewHtml = null; ctx.ui.deviceTopHtml = null; ctx.ui.deviceNavHtml = null; ctx.asst = null; }
+    $('view').inert = false;
     sessionStorage.setItem('code-room-key', key); $('login').hidden = true; $('shell').hidden = false;
     if (!ctx.state.projects.some(p => p.id === ctx.project) && !(ctx.project === '' && store.get('cr.general', '') === '1' && ctx.state.projects.length)) setProject(ctx.state.projects[0]?.id || '', true);
-    loadSkills(); loadChecks(); applyPrefs(); render(); loadAsst(); maybeStartOnboarding(); if (ctx.whoami !== 'device') loadUpdates();
-    if (ctx.whoami !== 'device') api('orchestration/policy', { directExec: ctx.prefs.directExec !== false, autoFallback: ctx.prefs.autoFallback !== false }).catch(() => {});
+    if (!device) { loadSkills(); loadChecks(); }
+    applyPrefs(); render();
+    if (!device) {
+      loadAsst(); maybeStartOnboarding(); loadUpdates();
+      api('orchestration/policy', { directExec: ctx.prefs.directExec !== false, autoFallback: ctx.prefs.autoFallback !== false }).catch(() => {});
+      if (!termDock) { termDock = createTermDock({ api, getKey: () => key, getCtx: () => ctx, notify }); void termDock.sync(); startWorkspace(); startPalette(); }
+    }
     tabBus?.postMessage({ kind: 'ping', tabId });
-    if (!started) { started = true; termDock = createTermDock({ api, getKey: () => key, getCtx: () => ctx, notify }); void termDock.sync(); startWorkspace(); startPalette(); startRunApprovals({ api, enabled: () => ctx.authed && ctx.whoami !== 'device', onError: m => notify(m, true) }); setInterval(tickClocks, 1000); setInterval(() => { if (!document.hidden && ctx.view === 'room') render(); }, 60000); setInterval(() => loadChecks(true), 120000); setInterval(() => { if (!document.hidden || nicoFlow?.hasPip()) refresh(); }, 15000); setInterval(() => { if (ctx.authed && (!document.hidden || nicoFlow?.hasPip())) loadAsst(); }, 60000); setInterval(() => { if (ctx.authed && ctx.whoami !== 'device' && !document.hidden) loadUpdates(); }, 30 * 60000); stream(); }
+    if (!started) { started = true; startRunApprovals({ api, enabled: () => ctx.authed && ctx.whoami !== 'device', onError: m => notify(m, true) }); setInterval(tickClocks, 1000); setInterval(() => { if (!document.hidden && ctx.view === 'room') render(); }, 60000); setInterval(() => { if (ctx.authed && ctx.whoami !== 'device') loadChecks(true); }, 120000); setInterval(() => { if (ctx.authed && (!document.hidden || nicoFlow?.hasPip())) refresh(); }, 15000); setInterval(() => { if (ctx.authed && (ctx.whoami !== 'device' || ctx.ui.asstOpen) && (!document.hidden || nicoFlow?.hasPip())) loadAsst(); }, 60000); setInterval(() => { if (ctx.authed && ctx.whoami !== 'device' && !document.hidden) loadUpdates(); }, 30 * 60000); stream(); }
   } catch (e) { console.error('Code Room: falha ao iniciar:', e); ctx.authed = false; $('login').hidden = false; $('shell').hidden = true; ctx.ui.loginError = e.message; nicoFlow?.render(true); browserMgr?.render(); renderLogin(); }
 }
 applyPrefs();

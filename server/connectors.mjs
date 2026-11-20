@@ -258,9 +258,10 @@ function run(file, args, timeout = 10000) {
 }
 
 // Verificação sem chamada ao modelo: versão e estado de login pelos comandos oficiais.
-export async function check() {
+export async function check(provider = '') {
   const result = [];
   for (const c of connectors()) {
+    if (provider && c.id !== provider) continue;
     if (!c.path) { result.push({ id: c.id, installed: false, path: null, version: null, authenticated: null, method: null }); continue; }
     if (c.custom) { const l = launcher(c.path), v = l ? await run(l.file, [...l.pre, ...(c.spec.versionArgs || ['--version'])], 15000) : { out: '' }; result.push({ id: c.id, installed: true, path: c.path, version: v.out.split(String.fromCharCode(10))[0] || null, authenticated: null, method: 'conta ou chave da própria IA (o Code Room não guarda credenciais)', custom: true }); continue; }
     const version = c.id === 'hermes' ? await run(c.path, sshArgs(c.remote, `${c.remote.bin} --version`, { connectTimeout: 10 }), 15000) : await run(c.path, ['--version']);
@@ -272,7 +273,10 @@ export async function check() {
       method = text.match(/using (\w[\w .-]*)/i)?.[1] || null;
     } else if (c.id === 'agy') {
       const s = await run(c.path, ['models'], 20000);   // só lista modelos; exige estar conectado
-      authenticated = /gemini|claude|gpt/i.test(s.out) && !/not logged|sign in|login/i.test(s.out + s.err); method = authenticated ? 'conta Google (Antigravity)' : null;
+      const output = s.out + ' ' + s.err;
+      if (/not logged|sign in|login required|unauthenticated/i.test(output)) authenticated = false;
+      else if (s.ok && /gemini|claude|gpt/i.test(s.out)) authenticated = true;
+      method = authenticated ? 'conta Google (Antigravity)' : null;
     } else if (c.id === 'hermes') {
       authenticated = null; method = 'SSH para o servidor remoto (a chave fica no seu computador)';
     } else {
@@ -282,6 +286,7 @@ export async function check() {
     result.push({ id: c.id, installed: true, path: c.path, version: version.out.split('\n')[0] || null, authenticated, method });
   }
   // Detecta (sem conector) outras ferramentas que o usuário possa ter, só para informar na tela.
+  if (provider && provider !== 'gemini') return result;
   const gem = executable('gemini');
   if (gem) { const v = await run(gem, ['--version']); result.push({ id: 'gemini', installed: true, path: gem, version: v.out.split(String.fromCharCode(10))[0] || null, authenticated: null, method: null, supported: false }); }
   else result.push({ id: 'gemini', installed: false, path: null, version: null, authenticated: null, method: null, supported: false });

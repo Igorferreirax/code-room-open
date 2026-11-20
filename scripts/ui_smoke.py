@@ -15,7 +15,7 @@ def check(name, ok, extra=''):
     else: fails.append(f'{name} {extra}')
     print(('OK    ' if ok else 'FALHA ') + name + (' ' + str(extra) if extra and not ok else ''))
 
-with Servico() as servico:
+with Servico(env_extra=lambda s: {k: os.path.join(s.data, 'home') for k in ('USERPROFILE', 'HOME')}) as servico:
     api = servico.api
     key = servico.key
     data = servico.data
@@ -72,7 +72,7 @@ with Servico() as servico:
                     check(f'{label}: busca do catálogo filtra as CLIs pelo nome', page.locator('#prov-dialog [data-id=gemini].prov-pick').is_visible() and not page.locator('#prov-dialog [data-id=kiro].prov-pick').is_visible())
                     page.click('#prov-dialog [data-act=prov-close]')
                 if s == 'skills':
-                    try: page.wait_for_function("document.querySelectorAll('[data-act=skill-library-install]').length === 3", timeout=5000)
+                    try: page.locator('[data-act=skill-library-install]').nth(2).wait_for(timeout=10000)
                     except Exception: pass
                     check(f'{label}: biblioteca oferece três skills iniciais genéricas', page.locator('[data-act="skill-library-install"]').count() == 3 and 'Importar minhas skills' in page.inner_text('#view'))
                 culprit = page.evaluate("(() => { const w = document.documentElement.clientWidth; let worst = null; for (const e of document.querySelectorAll('#view *, #composer-root *')) { let clipped = false; for (let a = e.parentElement; a && a.id !== 'view'; a = a.parentElement) if (['auto', 'hidden', 'scroll'].includes(getComputedStyle(a).overflowX)) { clipped = true; break; } if (clipped) continue; const r = e.getBoundingClientRect(); if (r.right > w + 1 && r.width > 0 && (!worst || r.right > worst.r)) worst = { r: r.right, s: e.tagName.toLowerCase() + (e.className && typeof e.className === 'string' ? '.' + e.className.split(' ')[0] : '') }; } return worst ? worst.s + ' até ' + Math.round(worst.r) : ''; })()") if overflow > 1 else ''
@@ -132,8 +132,7 @@ with Servico() as servico:
                 if page.locator('details.nico-tools:not([open]) [data-act=opts]').count(): page.click('details.nico-tools > summary'); time.sleep(0.2)   # 0.4.0: com o Nico, Critérios fica em Mais ferramentas
                 page.click('[data-act=opts]'); time.sleep(0.3)
                 check('compositor: opção "Isolar em worktree" disponível', page.locator('#isolate').count() == 1)
-                if page.locator('details.nico-tools:not([open]) [data-act=opts]').count(): page.click('details.nico-tools > summary'); time.sleep(0.2)
-                page.click('[data-act=opts]'); time.sleep(0.2)
+                page.get_by_role('button', name='Fechar critérios').click(); page.wait_for_selector('#criteria', state='hidden')
                 page.click('[data-act=chat-min]'); time.sleep(0.2); check('chat: minimizar devolve o balão e esconde a janela', page.is_visible('#chat-bubble') and not page.is_visible('#chat'))
                 # ---- Canvas (terceira vista da Sala) ----
                 page.on('dialog', lambda d: d.accept())

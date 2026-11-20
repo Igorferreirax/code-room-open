@@ -8,7 +8,7 @@ from playwright.sync_api import sync_playwright
 from _servico import Servico
 
 problems, clicks = [], 0
-SKIP_ACT = re.compile(r'delete|remove|install|download|logout|reset|clean|wipe|revoke|disconnect|exit|stop|quit|archive|reprove|reject|lixeira|empty|publish|post-', re.I)
+SKIP_ACT = re.compile(r'delete|remove|install|download|logout|reset|clean|wipe|revoke|disconnect|exit|stop|quit|archive|reprove|reject|lixeira|empty|publish|post-|connector-login', re.I)
 SKIP_TEXT = re.compile(r'remover|apagar|excluir|sair|instalar|baixar|descartar|reprovar|desconectar|esvaziar|publicar|limpar', re.I)
 with Servico(copiar_app=True, nome_projeto='canal', timeout_api=40,
              erro_http='status', env_extra=lambda s: {'CODE_ROOM_RELEASES_URL': s.base + '/x'}) as servico:
