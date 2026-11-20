@@ -60,10 +60,11 @@ with Servico(falsos=['codex.exe'], env_extra={'CODE_ROOM_PREVIEW_PORT': str(port
         pg.fill('#browser-dock .bd-url', f'http://localhost:{dev_port}/'); pg.keyboard.press('Enter'); pg.wait_for_timeout(1500)
         ifr = pg.locator('#browser-dock iframe.bd-iframe').first
         src, sb = ifr.get_attribute('src') or '', ifr.get_attribute('sandbox') or ''
-        check('a prévia abre pela origem dedicada (outra porta), não pela do painel', src.startswith(f'http://127.0.0.1:') and f':{servico.port}/' not in src and '/lp/' in src, src[:80])
+        # servidor que aceita moldura abre direto na própria origem (como no Chrome); os que proíbem seguem pelo proxy /lp
+        check('a prévia abre numa origem própria, não na do painel', src.startswith('http://127.0.0.1:') and f':{servico.port}/' not in src and ('/lp/' in src or src.startswith(f'http://127.0.0.1:{dev_port}/')), src[:80])
         check('o iframe da prévia tem sandbox', 'allow-scripts' in sb and 'allow-top-navigation' not in sb, sb)
         pg.frame_locator('#browser-dock iframe.bd-iframe').locator('h1').wait_for(timeout=12000)
-        fr = next((f for f in pg.frames if '/lp/' in (f.url or '')), None)
+        fr = next((f for f in pg.frames if '/lp/' in (f.url or '') or (f.url or '').startswith(f'http://127.0.0.1:{dev_port}/')), None)
         if fr:
             fr.wait_for_selector('h1', timeout=8000)
             probe = fr.evaluate("""async () => {

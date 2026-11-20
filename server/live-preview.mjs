@@ -8,7 +8,8 @@ import { extname, join, relative, sep } from 'node:path';
 export const COMMON_DEV_PORTS = [3000, 3001, 3210, 4000, 4173, 4321, 5000, 5173, 5174, 5500, 8000, 8080, 8888];
 
 const PORT_HINT = {
-  3000: 'App / Next / Remotion / HyperFrames',
+  3000: 'App / Next / Remotion',
+  3002: 'HyperFrames Studio',
   3001: 'Dev Server secundário',
   3210: 'Vincere Studio',
   4000: 'Servidor local',
@@ -106,6 +107,24 @@ export async function scanProjectPages(projectPath, { maxFiles = 24, maxDepth = 
 // Proxy reverso estritamente local (127.0.0.1:PORTA) para o Navegador Interno:
 // 1) Evita bloqueio de iframe por X-Frame-Options: deny em servidores dev locais (Next.js, Vincere, Vite, etc.);
 // 2) Permite ver pelo celular (Tailscale/Wi-Fi) servidores que só escutam em 127.0.0.1 no computador.
+// A página nessa porta local aceita ser mostrada dentro de outra página? (sem X-Frame-Options nem frame-ancestors)
+// Apps como o HyperFrames Studio chamam a própria API por caminho absoluto (/api/...), o que o proxy /lp não
+// alcança; quando a porta aceita moldura, o Navegador interno abre o endereço direto (origem própria, como no Chrome).
+export function localPortFrameable(port, { timeout = 2500 } = {}) {
+  const p = Number(port);
+  if (!Number.isInteger(p) || p < 1024 || p > 65535) return Promise.resolve(false);
+  return new Promise(done => {
+    const req = http.request({ host: '127.0.0.1', port: p, path: '/', method: 'GET', timeout, headers: { accept: 'text/html' } }, res => {
+      const xfo = res.headers['x-frame-options'], csp = String(res.headers['content-security-policy'] || '');
+      res.resume();
+      done(!xfo && !/frame-ancestors/i.test(csp) && (res.statusCode || 500) < 500);
+    });
+    req.on('timeout', () => { req.destroy(); done(false); });
+    req.on('error', () => done(false));
+    req.end();
+  });
+}
+
 export function proxyLocalPort(req, res, { port, subPath = '/', search = '', proxyPrefix, excludePort = 4780, csp = '' }) {
   const p = Number(port);
   if (!Number.isInteger(p) || p < 1024 || p > 65535 || p === Number(excludePort)) {

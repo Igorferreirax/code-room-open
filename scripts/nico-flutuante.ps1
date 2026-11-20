@@ -1,7 +1,7 @@
 ﻿# Nico de mesa: o assistente que fica fora do Code Room, desenhado pelo próprio Windows (janela transparente, sempre por
 # cima, que nunca rouba o foco do campo em que você está). Sem dependências.
 # - Code Room aberto mas atrás de outro programa: ilha no topo da tela com o Nico e o que está rodando.
-# - Code Room minimizado: só o Nico, solto; arraste para onde quiser (a posição fica guardada).
+# - Code Room minimizado (janela do app ou aba do navegador): só o Nico, solto; arraste para onde quiser (a posição fica guardada).
 # - Segurando Ctrl direito: vira a esfera neural enquanto ouve e volta a ser o bot quando você solta.
 # - Pedido de permissão: anel âmbar; tarefa concluída: pulinho. Clique na ilha (ou dois cliques no Nico) volta ao Code Room.
 # Carregado pela bandeja.ps1 (usa $port e $menu de lá).
@@ -77,12 +77,17 @@ public class CrNicoMesa : Form {
   }
 
   // Código do Code Room: 0 = minimizado; 1 = visível; 2 = fechado. Janela do app: título "Code Room" ou "(N) Code Room".
+  // Janela do app ("Code Room", "(2) Code Room") ou aba do navegador ("Code Room - Google Chrome", "(2) Code Room – Microsoft Edge").
+  static bool EhCodeRoom(string s) {
+    string t = System.Text.RegularExpressions.Regex.Replace(s, @"^\(\d+\) ", "");
+    return t == "Code Room" || t.StartsWith("Code Room - ") || t.StartsWith("Code Room – ") || t.StartsWith("Code Room — ");
+  }
   static int Estado() {
     int vis = 0, min = 0; IntPtr achada = IntPtr.Zero;
     EnumWindows(delegate(IntPtr h, IntPtr l) {
       if (!IsWindowVisible(h)) return true;
       StringBuilder tt = new StringBuilder(256); GetWindowText(h, tt, 256); string s = tt.ToString();
-      if (!(s == "Code Room" || s.EndsWith(") Code Room"))) return true;
+      if (!EhCodeRoom(s)) return true;
       StringBuilder c = new StringBuilder(128); GetClassName(h, c, 128); if (!c.ToString().StartsWith("Chrome_WidgetWin")) return true;
       if (IsIconic(h)) { min++; if (achada == IntPtr.Zero) achada = h; } else { vis++; achada = h; }
       return true;
@@ -110,7 +115,8 @@ public class CrNicoMesa : Form {
     int st = Estado(); Dictionary<string, object> p = pulso;
     string voz = Txt(p, "voice"); bool ouvindo = voz == "listening" || Txt(p, "listening") == "True", escrevendo = voz == "transcribing";
     bool frente = st == 1 && GetForegroundWindow() == Janela;
-    int novo = !Ligado ? 0 : st == 0 ? 2 : ((st == 1 && !frente) || ouvindo || escrevendo) ? 1 : 0;
+    // Com o Code Room na frente, a esfera da própria tela mostra a escuta: aqui fica escondido (eram duas animações).
+    int novo = !Ligado ? 0 : st == 0 ? 2 : (!frente && (st == 1 || ouvindo || escrevendo)) ? 1 : 0;
     if (novo != modo) Mudar(novo);
     int running = Num(p, "running"), queued = Num(p, "queued"), approvals = Num(p, "approvals");
     if (prevRunning > 0 && running == 0 && approvals == 0) { doneT = 2.5; jump = 1; }

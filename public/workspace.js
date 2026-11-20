@@ -63,6 +63,12 @@ export function createWorkspace({ getProject, browser, terminal, onChange = () =
     if (!on) { el?.remove(); return; }
     if (!el) { el = document.createElement('div'); el.id = 'ws-tabs'; el.className = 'ws-tabs'; el.setAttribute('role', 'tablist'); el.setAttribute('aria-label', 'O que fica no centro'); sh.appendChild(el);
       el.addEventListener('click', e => { const b = e.target.closest('[data-peek]'); if (!b) return; peek = b.dataset.peek; apply(); el.querySelector(`[data-peek="${peek}"]`)?.focus(); }); }
+    // Dentro da faixa de abas do Navegador (antes de Expandir/Fechar): solto por cima, cobria a barra e os botões dela.
+    // Com a Página à frente o Navegador fica escondido: aí as abas voltam a flutuar no canto, senão não daria para voltar.
+    const bar = peek === 'browser' ? document.querySelector('#browser-dock .bd-tabs-bar') : null, slot = bar?.querySelector(':scope > .grow');
+    if (slot) { if (el.previousElementSibling !== slot) slot.after(el); }
+    else if (el.parentElement !== sh) sh.appendChild(el);
+    el.classList.toggle('in-bar', !!slot);
     const html = ['page', 'browser'].map(k => `<button type="button" role="tab" data-peek="${k}" aria-selected="${peek === k}">${k === 'page' ? 'Página' : 'Prévia'}</button>`).join('');
     if (el.innerHTML !== html) el.innerHTML = html;
   }

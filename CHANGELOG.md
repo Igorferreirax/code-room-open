@@ -21,6 +21,11 @@ do meio (0.**3**.0).
 - Celular pareado só alcança uma lista fechada de rotas; o estado e os eventos dele são montados do zero (sem campos do computador). Pedir ajuste numa entrega já revisada é recusado.
 
 ### Corrigido
+- Navegador interno: porta local que aceita moldura (ex.: HyperFrames Studio, que chama a própria API por /api/...) abre direto na origem dela; as demais seguem pelo proxy. A porta 3002 (HyperFrames) entra na lista de portas.
+- Navegador interno: “Abrir no Chrome” e “Guardar ponto” do Ajustar não funcionavam em portas locais (a expressão do endereço original virava comentário).
+- Navegador interno: o aviso “Nenhum servidor respondeu” aparecia como página quebrada (regra de moldura antiga desde a prévia isolada).
+- Abas Página | Prévia ficam na faixa do Navegador, sem cobrir a barra e os botões dela.
+- Nico de mesa reconhece o Code Room aberto numa aba do navegador (minimizar abre o Nico flutuante) e não duplica a animação de escuta quando o Code Room está na frente.
 - Teste da escolha de IA dependia da cota real do Codex no computador (agora usa `CODEX_HOME` vazio); `server/usage.mjs` respeita `CODEX_HOME`.
 
 

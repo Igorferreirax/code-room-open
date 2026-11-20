@@ -84,7 +84,7 @@ import { cleanModel, cleanEffort, effortsFor, EFFORT_LABEL, matchModel } from '.
 import { setCustom, customSpecs, validateSpec, testSpec, catalogView, getSpec, MAX_CUSTOM, findProgram, launcher } from './providers.mjs';
 import { GOALS, PLAYBOOKS, getPolicy, savePolicy, quotaHeadroom, policyPromptLine, aletheCommandReport, startComparison, polishDictationWithAi } from './alethe-playbook.mjs';
 import { acquireInstanceLock } from './single-instance.mjs';
-import { scanLocalPorts, scanProjectPages, liveContentType, proxyLocalPort } from './live-preview.mjs';
+import { scanLocalPorts, scanProjectPages, liveContentType, proxyLocalPort, localPortFrameable } from './live-preview.mjs';
 import { revertTaskChanges, planRevert } from './task-checkpoint.mjs';
 import { localOnlyReason, mobileActionAllowed, deviceState, hostActionAllowed, deviceRouteAllowed } from './access-policy.mjs';
 import { validateTaskArtifacts } from './quality-gates.mjs';
@@ -764,7 +764,9 @@ const handle = async (req, res) => {
       if (get && p === '/api/browser/proxy-token') {
         const tp = Number(url.searchParams.get('port'));
         if (!Number.isInteger(tp) || tp < 1024 || tp > 65535 || tp === port) throw new Error('Porta local inválida.');
-        return send(res, 200, { port: tp, proxyUrl: `/lp/${tp}/${mintToken(key, `lp:${tp}`)}/` });
+        // direct: só para quem está no próprio computador; pelo celular a porta 127.0.0.1 seria a do aparelho.
+        const direct = auth === 'master' && isLocal(ip) && tp !== previewPort && await localPortFrameable(tp);
+        return send(res, 200, { port: tp, proxyUrl: `/lp/${tp}/${mintToken(key, `lp:${tp}`)}/`, direct });
       }
       const pvGet = get ? p.match(/^\/api\/projects\/([a-zA-Z0-9-]+)\/preview-info$/) : null;
       if (pvGet) {

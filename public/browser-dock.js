@@ -49,7 +49,7 @@ export function createBrowserManager({ api, getCtx, notify, onStateChange = () =
     const proxy = /^\/lp\/(\d{4,5})\/[^/]+(\/[^?#]*)/.exec(tab?.url || '');
     if (proxy) return { address: `http://127.0.0.1:${proxy[1]}${proxy[2]}` };
     try {
-      const url = new URL(tab?.orig || '');
+      const url = new URL(tab?.orig || (/^https?:/i.test(tab?.url || '') ? tab.url : ''));
       if (!['localhost', '127.0.0.1'].includes(url.hostname) || !url.port || Number(url.port) === Number(location.port)) return null;
       return { address: url.origin + url.pathname };
     } catch { return null; }
@@ -97,16 +97,22 @@ export function createBrowserManager({ api, getCtx, notify, onStateChange = () =
     const pid = projectId();
     let url = adaptPreviewUrl(rawUrl);
     if (!url) { notify('Endereço inválido. Use http://localhost:PORTA, https://… ou uma página do projeto.', true); return; }
-    const orig = /^https?:///i.test(url) ? url : '';   // endereço real (antes do proxy local), para abrir também no Chrome
+    const orig = /^https?:\/\//i.test(url) ? url : '';   // (era /^https?:///i: o // virava comentário e orig saía vazio)   // endereço real (antes do proxy local), para abrir também no Chrome
     // Se for porta local (localhost/127.0.0.1/IP local), usa o proxy local seguro /lp/:porta/:token/ para evitar X-Frame-Options: deny e funcionar no celular!
     if (!url.startsWith('/')) {
       try {
         const u = new URL(url);
         const portNum = Number(u.port);
         if (portNum >= 1024 && portNum !== Number(location.port || 4780) && (u.hostname === '127.0.0.1' || u.hostname === 'localhost' || u.hostname === location.hostname)) {
-          const hit = localPorts.find(x => x.port === portNum && x.proxyUrl);
-          const base = hit ? hit.proxyUrl.replace(/\/$/, '') : (await api(`browser/proxy-token?port=${portNum}`).catch(() => null))?.proxyUrl?.replace(/\/$/, '');
-          if (base) url = `${base}${u.pathname || '/'}${u.search || ''}${u.hash || ''}`;
+          const tok = await api(`browser/proxy-token?port=${portNum}`).catch(() => null);
+          // Porta que aceita moldura (ex.: HyperFrames Studio): abre direto, porque apps que chamam a própria API
+          // por /api/... não funcionam pelo proxy. As demais (ou pelo celular) seguem pelo proxy /lp.
+          if (tok?.direct) url = `http://127.0.0.1:${portNum}${u.pathname || '/'}${u.search || ''}${u.hash || ''}`;
+          else {
+            const hit = localPorts.find(x => x.port === portNum && x.proxyUrl);
+            const base = (tok?.proxyUrl || hit?.proxyUrl || '').replace(/\/$/, '');
+            if (base) url = `${base}${u.pathname || '/'}${u.search || ''}${u.hash || ''}`;
+          }
         }
       } catch {}
     }
@@ -201,7 +207,7 @@ export function createBrowserManager({ api, getCtx, notify, onStateChange = () =
       </div>` : ''}
       <div class="bd-sec">
         <div class="bd-sec-h"><b class="small">Portas locais ativas neste computador</b></div>
-        ${localPorts.length ? `<div class="bd-cards">${localPorts.map(p => `<button type="button" class="bd-card" data-bd="open-page" data-url="${esc(p.proxyUrl || adaptPreviewUrl(p.localUrl))}" data-title=":${p.port} · ${esc(p.label)}"><span class="bd-kind port">⚡ :${p.port}</span><b>${esc(p.label)}</b><small>127.0.0.1:${p.port} (ao vivo)</small></button>`).join('')}</div>`
+        ${localPorts.length ? `<div class="bd-cards">${localPorts.map(p => `<button type="button" class="bd-card" data-bd="open-page" data-url="${esc(p.localUrl ? adaptPreviewUrl(p.localUrl) : p.proxyUrl)}" data-title=":${p.port} · ${esc(p.label)}"><span class="bd-kind port">⚡ :${p.port}</span><b>${esc(p.label)}</b><small>127.0.0.1:${p.port} (ao vivo)</small></button>`).join('')}</div>`
         : '<p class="small muted">Nenhum servidor dev detectado nas portas comuns (3000, 3210, 5173, 8080…). Você pode digitar qualquer porta ou endereço na barra acima.</p>'}
       </div>
     </div>`;
