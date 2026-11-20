@@ -2,6 +2,8 @@
 
 <h1 align="center">Code Room</h1>
 
+<p align="center"><a href="https://code-room-coral.vercel.app"><b>Site e download</b></a> · <a href="https://code-room-coral.vercel.app/en/">English</a> · <a href="https://github.com/Igorferreirax/code-room-open/releases/latest">Última versão</a></p>
+
 <p align="center"><img src="docs/img/inicio.png" alt="Tela inicial do Code Room: banner da sala, conversa com o Assistente e projetos" width="900"></p>
 
 **Seus agentes de IA trabalhando juntos, na mesma sala.** O Code Room roda no seu computador, junta as IAs de linha de comando que você já usa (Codex, Claude Code e Gemini/Antigravity) e faz uma passar o trabalho para a outra. Nada sai sem a sua aprovação.

@@ -2,6 +2,8 @@
 
 <h1 align="center">Code Room</h1>
 
+<p align="center"><a href="https://code-room-coral.vercel.app/en/"><b>Website and download</b></a> · <a href="https://code-room-coral.vercel.app">Português</a> · <a href="https://github.com/Igorferreirax/code-room-open/releases/latest">Latest release</a></p>
+
 <p align="center"><img src="docs/img/inicio.png" alt="Code Room home screen: room banner, Assistant chat and projects" width="900"></p>
 
 **Your AI agents, working together in the same room.** Code Room runs on your own computer, brings together the command-line AIs you already use (Codex, Claude Code and Gemini/Antigravity) and lets one hand its work to the next. Nothing leaves without your approval.
