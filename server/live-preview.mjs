@@ -164,7 +164,9 @@ export function proxyLocalPort(req, res, { port, subPath = '/', search = '', pro
   const failCard = reason => {
     if (res.headersSent) { try { res.end(); } catch {} return; }
     const html = `<!doctype html><meta charset="utf-8"><title>Porta :${p}</title><body style="margin:0;height:100vh;display:grid;place-items:center;background:#0b1527;color:#e8eefc;font-family:system-ui;padding:24px;text-align:center"><div><h2 style="margin:0 0 8px">Servidor local :${p} indisponível agora</h2><p style="color:#8fa3c7;margin:0 0 14px;font-size:14px">${reason}</p><button onclick="location.reload()" style="padding:8px 16px;border-radius:8px;border:1px solid #2b7bff;background:#2b7bff;color:#fff;cursor:pointer;font-weight:600">Tentar novamente</button></div></body>`;
-    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Security-Policy': "frame-ancestors 'self'" });
+    // Mesma regra de moldura das páginas que carregam: a prévia roda numa origem própria e o painel é outra origem.
+    // Com frame-ancestors 'self' o navegador bloqueava este aviso e mostrava só a página quebrada.
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Security-Policy': csp || "frame-ancestors 'self'" });
     res.end(html);
   };
   up.on('timeout', () => { up.destroy(); failCard('Tempo esgotado ao aguardar resposta em 127.0.0.1:' + p + '.'); });
