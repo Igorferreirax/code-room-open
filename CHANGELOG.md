@@ -21,6 +21,9 @@ do meio (0.**3**.0).
 - Celular pareado só alcança uma lista fechada de rotas; o estado e os eventos dele são montados do zero (sem campos do computador). Pedir ajuste numa entrega já revisada é recusado.
 
 ### Corrigido
+- **Terminal com o Smart App Control do Windows 11 ligado**: o ajudante cr-pty.exe recém-compilado era barrado (“spawn UNKNOWN”) e o terminal não abria ou levava ~12 s. Agora o Code Room detecta o Smart App Control e abre o terminal pelo PowerShell (assinado), carregando o mesmo código; sem ele, usa o .exe e cai para o PowerShell se for barrado. Abre em ~1 s.
+- `stop.ps1` fecha só o serviço da porta principal (os serviços temporários dos roteiros ficam).
+- Dois `` de expressões regulares tinham virado o caractere backspace (equipes chamadas “Equipe …” apareciam como “Equipe Equipe …”).
 - Navegador interno: porta local que aceita moldura (ex.: HyperFrames Studio, que chama a própria API por /api/...) abre direto na origem dela; as demais seguem pelo proxy. A porta 3002 (HyperFrames) entra na lista de portas.
 - Navegador interno: “Abrir no Chrome” e “Guardar ponto” do Ajustar não funcionavam em portas locais (a expressão do endereço original virava comentário).
 - Navegador interno: o aviso “Nenhum servidor respondeu” aparecia como página quebrada (regra de moldura antiga desde a prévia isolada).

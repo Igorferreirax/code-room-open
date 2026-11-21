@@ -2,7 +2,7 @@
 // (cr-pty.exe, compilado de pty-host.cs na primeira vez), com a tela desenhada pelo xterm.js no navegador.
 // A saída vai em bytes brutos por uma resposta HTTP contínua; as teclas chegam por POST. Só no computador (chave principal).
 import { spawn, execFile } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, statSync, renameSync, unlinkSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -23,17 +23,30 @@ export async function ensureHelper(binDir, { source = SOURCE, run = execFile } =
   const exe = join(binDir, `cr-pty-${hash}.exe`);
   if (existsSync(exe) && statSync(exe).size > 0) return exe;
   mkdirSync(binDir, { recursive: true });
+  // Compila num nome só deste processo e renomeia no fim: a pasta é compartilhada (vários serviços podem compilar juntos).
+  const tmp = join(binDir, `cr-pty-${hash}-${process.pid}-${Date.now()}.exe`);
   const ps = join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-  const cmd = `Add-Type -TypeDefinition ([IO.File]::ReadAllText('${source.replace(/'/g, "''")}')) -OutputAssembly '${exe.replace(/'/g, "''")}' -OutputType ConsoleApplication`;
+  const cmd = `Add-Type -TypeDefinition ([IO.File]::ReadAllText('${source.replace(/'/g, "''")}')) -OutputAssembly '${tmp.replace(/'/g, "''")}' -OutputType ConsoleApplication`;
   await new Promise((ok, fail) => run(ps, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', cmd], { windowsHide: true, timeout: 120000 }, (err, _o, stderr) => err ? fail(new Error(`Não consegui preparar o terminal: ${String(stderr || err.message).slice(0, 300)}`)) : ok()));
+  if (existsSync(tmp)) { try { renameSync(tmp, exe); } catch { try { unlinkSync(tmp); } catch {} } }   // outro processo chegou antes: usa o dele
   if (!existsSync(exe)) throw new Error('Não consegui preparar o terminal (o Windows não gerou o ajudante).');
   return exe;
 }
 
+const PS_EXE = join(process.env.SystemRoot || 'C:\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+const HOST_SCRIPT = "$ErrorActionPreference='Stop'; Add-Type -TypeDefinition ([IO.File]::ReadAllText($env:CR_PTY_SRC)); exit [CrPty]::Main(@($env:CR_PTY_COLS, $env:CR_PTY_ROWS, $env:CR_PTY_CWD, $env:CR_PTY_CMD))";
+// Smart App Control do Windows 11 aplicado (VerifiedAndReputablePolicyState = 1): executáveis novos sem assinatura são barrados.
+export function smartAppControlOn({ run = execFile } = {}) {
+  if (process.platform !== 'win32') return Promise.resolve(false);
+  return new Promise(ok => run('reg.exe', ['query', String.raw`HKLM\SYSTEM\CurrentControlSet\Control\CI\Policy`, '/v', 'VerifiedAndReputablePolicyState'], { windowsHide: true, timeout: 5000 },
+    (err, out) => ok(!err && /VerifiedAndReputablePolicyState\s+REG_DWORD\s+0x1\b/i.test(String(out)))));
+}
 const frame = (type, payload) => { const b = Buffer.alloc(5 + payload.length); b[0] = type; b.writeInt32LE(payload.length, 1); payload.copy(b, 5); return b; };
 
 export class Terminals {
   constructor({ binDir, launch = spawn, helper = null } = {}) { this.binDir = binDir; this.launch = launch; this.helper = helper; this.items = new Map(); }
+  // Deixa o terminal pronto antes do primeiro clique: com o Smart App Control ligado não compila (seria barrado).
+  async warm() { if (this.useHost === undefined && !this.helper) this.useHost = await smartAppControlOn(); if (!this.useHost && !this.helper) await ensureHelper(this.binDir); }
   list() { return [...this.items.values()].map(t => this.view(t)); }
   view(t) { return { id: t.id, title: t.title, cwd: t.cwd, cli: t.cli, unrestricted: t.unrestricted, project: t.project, alive: !t.exited, exitCode: t.exitCode, createdAt: t.createdAt }; }
   get(id) { const t = this.items.get(String(id)); if (!t) throw Object.assign(new Error('Terminal não encontrado (ele pode ter sido fechado).'), { status: 404 }); return t; }
@@ -41,15 +54,23 @@ export class Terminals {
   async open(plan, { cols = 100, rows = 30, project = '' } = {}) {
     if ([...this.items.values()].filter(t => !t.exited).length >= MAX_SESSIONS) throw new Error(`Limite de ${MAX_SESSIONS} terminais abertos. Feche um para abrir outro.`);
     for (const [id, t] of this.items) if (t.exited) this.items.delete(id);   // os já encerrados saem da lista
-    const exe = this.helper || await ensureHelper(this.binDir);
     const id = randomUUID(), cmd = commandLine(plan);
+    const viaHost = () => this.launch(PS_EXE, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', HOST_SCRIPT], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'],
+      env: { ...process.env, CR_PTY_SRC: SOURCE, CR_PTY_COLS: String(cols | 0), CR_PTY_ROWS: String(rows | 0), CR_PTY_CWD: plan.cwd, CR_PTY_CMD: cmd } });
+    let exe = null;
+    if (this.useHost === undefined && !this.helper) this.useHost = await smartAppControlOn();   // ligado: nem compila (seria barrado)
+    if (!this.useHost) { try { exe = this.helper || await ensureHelper(this.binDir); } catch { this.useHost = true; } }
     // Logo depois de compilar, o Windows (antivírus examinando o .exe novo) às vezes recusa executar: "spawn UNKNOWN"/EBUSY/EPERM.
     // Tenta de novo por até ~9 s (com a máquina ocupada, o exame do antivírus demora mais) antes de desistir.
+    // Com o Smart App Control do Windows 11 ligado, um .exe recém-compilado e sem assinatura é barrado de vez: depois de
+    // poucas tentativas o terminal passa a ser aberto pelo próprio PowerShell (assinado), carregando o mesmo código
+    // (Add-Type), e fica assim até o serviço reiniciar.
     let child;
-    for (let i = 0; ; i++) {
+    for (let i = 0; !this.useHost; i++) {
       try { child = this.launch(exe, [String(cols | 0), String(rows | 0), plan.cwd, cmd], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] }); break; }
-      catch (e) { if (i >= 16 || !/UNKNOWN|EBUSY|EPERM|EACCES/.test(`${e.code} ${e.message}`)) throw e; await new Promise(r => setTimeout(r, 250 + i * 40)); }
+      catch (e) { if (!/UNKNOWN|EBUSY|EPERM|EACCES/.test(`${e.code} ${e.message}`)) throw e; if (i >= 3) { this.useHost = true; break; } await new Promise(r => setTimeout(r, 250 + i * 150)); }
     }
+    if (!child) child = viaHost();
     const t = { id, child, cwd: plan.cwd, cli: plan.cli, unrestricted: !!plan.unrestricted, project, title: `${plan.label}${plan.unrestricted ? ' (irrestrito)' : ''}`, chunks: [], size: 0, subs: new Set(), exited: false, exitCode: null, createdAt: new Date().toISOString() };
     const push = buf => {
       t.chunks.push(buf); t.size += buf.length;

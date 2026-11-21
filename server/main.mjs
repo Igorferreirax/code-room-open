@@ -1278,6 +1278,8 @@ approvals.taskInfo = id => { const t = store.get('tasks', id); return t ? { unre
 server.listen(port, '127.0.0.1', async () => {
   previewServer.listen(previewPort, '127.0.0.1', previewListening);   // origem dedicada da prévia (só no computador)
   updates.start();
+  // Prepara o ajudante do terminal em segundo plano: o primeiro clique em Terminal não espera a compilação (e o antivírus).
+  if (process.platform === 'win32' && process.env.CODE_ROOM_PTY_WARM !== '0') { const w = setTimeout(() => terminals.warm().catch(() => {}), 30000); w.unref?.(); }
   // Primeira abertura de uma versão nova: pede ao Windows para renovar o cache de ícones (o atalho mostra a logo nova sem reiniciar o PC).
   try { const lv = store.get('settings', 'lastVersion')?.v; if (lv !== VERSION) { store.put('settings', { id: 'lastVersion', v: VERSION }); if (process.platform === 'win32') execFile('ie4uinit.exe', ['-show'], { windowsHide: true, timeout: 15000 }, () => {}); } } catch {}
   console.log(`Code Room → http://127.0.0.1:${port}/ (abra pelo atalho; a chave fica só em access.key, nunca no log)`);
