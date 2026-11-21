@@ -3,7 +3,7 @@
 Code Room: orquestrador local de agentes de IA para Windows. Node ESM **sem dependências**, `node:sqlite`, front em JavaScript puro, serviço em `127.0.0.1:4780`, acesso por `X-Code-Room-Key`. Responda e escreva textos de interface em **português do Brasil**.
 
 ## Comandos
-- Testes: `node --test test/*.test.mjs` (última suíte completa: 541). Auditoria de segurança: `node scripts/audit-security.mjs` (74). Sintaxe: `node scripts/check.mjs` (252).
+- Testes: `node --test test/*.test.mjs` (última suíte completa: 541). Auditoria de segurança: `node scripts/audit-security.mjs` (74). Sintaxe: `node scripts/check.mjs` (253).
 - Interface (Playwright do Python): `python scripts/ui_smoke.py` (154), `crawl_ui.py`, `ui_assistant.py`, `ui_onboarding.py`, `ui_mention.py`, `ui_providers.py`, `test_radio.py`, `ui_updates.py`, `ui_touch.py`, `ui_live.py`, `ui_canvas_live.py`, `ui_execucao.py`, `ui_nico_fluxo.py`, `ui_workspace.py`, `ui_mobile.py` (todos sobem o serviço por `scripts/_servico.py`, com porta livre). **Não edite arquivos enquanto eles rodam.**
 - Pacote Windows: `powershell -File installer\build.ps1`, depois `scripts\smoke-package.ps1`.
 - Reiniciar o serviço: `scripts\stop.ps1 -Seguro` (recusa se há tarefa rodando) e `scripts\start.ps1 -Silencioso`. Nunca reinicie com o usuário no meio de uma aprovação.
@@ -25,7 +25,7 @@ Code Room: orquestrador local de agentes de IA para Windows. Node ESM **sem depe
 - Mudou uma tela? Rode **todos** os roteiros de interface, não só o `ui_smoke.py`: em 10/11/2026 quatro deles ficaram quebrados sem ninguém notar.
 - Antigravity sem tela: em `--mode plan` só devolve um plano, e ferramenta que pede permissão é negada e sai sem resposta. O aviso `agyHeadlessNote` no começo do pedido resolve; nunca use `--dangerously-skip-permissions`.
 - Um projeto só mostra agentes e equipes trazidos para ele (ou que já rodaram tarefa nele). Em testes, chame `projects/members` depois de criar o agente.
-- Publicação: `code-room-open` continua público e MIT. A tag `vX.Y.Z` dispara `.github/workflows/release.yml`, que gera e sobe os pacotes; não envie arquivos à mão ao mesmo tempo. Antes de qualquer tag ou Release, rode testes e confira o instalador. Depois, baixe os arquivos publicados e compare os hashes antes de atualizar os links da landing. Não publique sem pedido explícito de Igor.
+- Publicação: `code-room-open` continua público e MIT. A tag `vX.Y.Z` dispara `.github/workflows/release.yml`, que gera e sobe os pacotes; não envie arquivos à mão ao mesmo tempo. Antes de qualquer tag ou Release, rode testes e confira o instalador. Depois, rode `node scripts/conferir-release.mjs X.Y.Z` (baixa os arquivos, compara com o `SHA256SUMS.txt`, roda o `smoke-package` no zip e imprime o bloco do `js/config.js`) antes de atualizar os links da landing (páginas PT e EN). Não publique sem pedido explícito de Igor.
 - Testes não podem depender do Codex, Claude ou Antigravity instalados: no CI do GitHub eles não existem (use um executável falso no PATH, como em `test/terminais.test.mjs`).
 
 ## Estado atual (18/11/2026)
