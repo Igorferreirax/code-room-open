@@ -115,6 +115,9 @@ public class CrNicoMesa : Form {
     int st = Estado(); Dictionary<string, object> p = pulso;
     string voz = Txt(p, "voice"); bool ouvindo = voz == "listening" || Txt(p, "listening") == "True", escrevendo = voz == "transcribing";
     bool frente = st == 1 && GetForegroundWindow() == Janela;
+    // A própria página diz se está à vista (vale também para uma aba do navegador); sem esse aviso, vale o título da janela.
+    string tela = Txt(p, "tela");
+    if (tela != "") { st = tela == "escondida" ? 0 : 1; frente = tela == "frente"; }
     // Com o Code Room na frente, a esfera da própria tela mostra a escuta: aqui fica escondido (eram duas animações).
     int novo = !Ligado ? 0 : st == 0 ? 2 : (!frente && (st == 1 || ouvindo || escrevendo)) ? 1 : 0;
     if (novo != modo) Mudar(novo);

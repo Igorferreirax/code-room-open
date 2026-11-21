@@ -1810,6 +1810,18 @@ for (const [id, d] of [['retry-cancel', 'confirm-dialog'], ['flowtest-cancel', '
 document.addEventListener('visibilitychange', () => {
   applyPrefs();
 });
+// Presença da tela para o Nico de mesa (bandeja): visível e com foco, visível atrás de outro programa, ou escondida
+// (minimizada ou aba em segundo plano). Pelo título da janela ele não distinguia uma aba do Chrome em segundo plano.
+let presenceSig = '';
+function sendPresence(force = false) {
+  if (!ctx.authed || ctx.whoami === 'device') return;
+  const visible = !document.hidden, focused = visible && document.hasFocus(), sig = `${visible}|${focused}`;
+  if (!force && sig === presenceSig) return;
+  presenceSig = sig; api('presence', { visible, focused }).catch(() => { presenceSig = ''; });
+}
+for (const ev of ['visibilitychange', 'focus', 'blur', 'pagehide']) window.addEventListener(ev, () => sendPresence(), true);
+document.addEventListener('visibilitychange', () => sendPresence());
+setInterval(() => sendPresence(true), 10000);
 window.addEventListener('focus', () => {
   const id = ctx.ui.toolSel;
   if (ctx.authed && ctx.view === 'connections' && ctx.ui.connectorLogin?.[id] === 'waiting') void actions['connector-check'](id);
@@ -1905,7 +1917,7 @@ let started = false;
 async function start() {
   try {
     const [st, who] = await Promise.all([api('state'), api('whoami')]);
-    ctx.state = st; ctx.whoami = who.level; ctx.authed = true;
+    ctx.state = st; ctx.whoami = who.level; ctx.authed = true; setTimeout(() => sendPresence(true), 300);
     const device = who.level === 'device';
     $('shell').classList.toggle('device-ui', device);
     if (device) { ctx.view = 'home'; ctx.ui.asstOpen = false; ctx.ui.panel = null; ctx.ui.deviceViewHtml = null; ctx.ui.deviceTopHtml = null; ctx.ui.deviceNavHtml = null; ctx.asst = null; }

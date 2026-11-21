@@ -21,6 +21,7 @@ do meio (0.**3**.0).
 - Celular pareado só alcança uma lista fechada de rotas; o estado e os eventos dele são montados do zero (sem campos do computador). Pedir ajuste numa entrega já revisada é recusado.
 
 ### Corrigido
+- Nico de mesa: a página do Code Room avisa se está visível, com foco ou escondida (`/api/presence`, só do próprio computador); a bandeja usa isso em vez de adivinhar pelo título da janela (aba do Chrome em segundo plano agora conta como escondida e mostra o Nico flutuante).
 - **Terminal com o Smart App Control do Windows 11 ligado**: o ajudante cr-pty.exe recém-compilado era barrado (“spawn UNKNOWN”) e o terminal não abria ou levava ~12 s. Agora o Code Room detecta o Smart App Control e abre o terminal pelo PowerShell (assinado), carregando o mesmo código; sem ele, usa o .exe e cai para o PowerShell se for barrado. Abre em ~1 s.
 - `stop.ps1` fecha só o serviço da porta principal (os serviços temporários dos roteiros ficam).
 - Dois `\b` de expressões regulares tinham virado o caractere backspace (equipes chamadas “Equipe …” apareciam como “Equipe Equipe …”).
