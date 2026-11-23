@@ -62,7 +62,7 @@ import { startupState, setStartup } from './startup.mjs';
 import { saveHermesFile, clearHermesFile, loadHermesFile, testHermes, validateHermes, findSsh } from './hermes.mjs';
 import { changeFirewall, phoneGuide, diagnoseNetwork, loadNetwork, saveNetwork, wantedAddresses, hostAllowed, originAllowed, tailscaleStatus, tailscaleServeStatus, setTailscaleHttps, Throttle } from './network.mjs';
 import { Devices } from './devices.mjs';
-import { limitsView, claudeFromEvent } from './usage.mjs';
+import { limitsView, claudeFromEvent, agyFromUsage } from './usage.mjs';
 import { execFile } from 'node:child_process';
 import { tmpdir, homedir } from 'node:os';
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
@@ -85,7 +85,7 @@ import { setCustom, customSpecs, validateSpec, testSpec, catalogView, getSpec, M
 import { GOALS, PLAYBOOKS, getPolicy, savePolicy, quotaHeadroom, policyPromptLine, aletheCommandReport, startComparison, polishDictationWithAi } from './alethe-playbook.mjs';
 import { acquireInstanceLock } from './single-instance.mjs';
 import { findOtherInstances, otherInstanceNotice } from './other-instance.mjs';
-import { scanLocalPorts, scanProjectPages, liveContentType, proxyLocalPort, localPortFrameable } from './live-preview.mjs';
+import { scanLocalPorts, scanProjectPages, liveContentType, proxyLocalPort, localPortFrameable, studioSelection } from './live-preview.mjs';
 import { revertTaskChanges, planRevert } from './task-checkpoint.mjs';
 import { localOnlyReason, mobileActionAllowed, deviceState, hostActionAllowed, deviceRouteAllowed } from './access-policy.mjs';
 import { validateTaskArtifacts } from './quality-gates.mjs';
@@ -157,7 +157,7 @@ const assistantWorld = async ({ includeSkills = true } = {}) => {
   const focusInfo = id => {
     const pr = store.get('projects', id); if (!pr || isInternal(pr)) return '';
     const base = folderLine(describeFolder(pr.path));
-    const agIds = new Set(pr.agentIds || []), tmIds = new Set(projectTeamIds(pr));
+    const agIds = orchestrator.planAgentIds(pr), tmIds = new Set(projectTeamIds(pr));
     const ags = store.list('agents').filter(a => !isInternal(a) && agIds.has(a.id)).map(a => `${a.name} (${a.provider}, ${a.mode === 'write' ? 'edita' : 'leitura'})`);
     const tms = store.list('teams').filter(t => tmIds.has(t.id)).map(t => t.name);
     const ctx = store.get('contexts', pr.id);
@@ -167,9 +167,28 @@ const assistantWorld = async ({ includeSkills = true } = {}) => {
   // Modelos conhecidos de cada IA (do cache; a primeira consulta aquece em segundo plano) para o Assistente escolher o modelo por atividade.
   const models = {}; for (const pid of ['claude', 'codex', 'agy']) { const hit = modelCache.get(pid); if (hit) models[pid] = hit.models.map(m => m.id); else if (Date.now() - (modelWarmAt.get(pid) || 0) > 10 * 60000) { modelWarmAt.set(pid, Date.now()); modelSuggestions(pid).catch(() => {}); } }   // uma tentativa a cada 10 min por IA: consultar os modelos abre a CLI
   const allConn = connectors(), connSet = new Set(allConn.filter(c => c.path && !REMOTE_PROVIDERS.includes(c.id)).map(c => c.id)), pol = getPolicy(store);
-  return { models, mediaOnlyReview: pol.careful !== true, providerNames: Object.fromEntries(allConn.map(c => [c.id, c.name])), policyLine: policyPromptLine(store, connSet), aletheReport: aletheCommandReport(store, { connected: connSet, runs }), focusInfo, runs, plansProposed: store.list('plans').filter(p => p.status === 'proposed').length, flows: store.list('flows').slice(-30).map(f => ({ id: f.id, teamId: f.teamId, status: f.status, verdict: f.verdict || null, objective: f.objective })), folderJobs: store.list('folderjobs').map(j => folderJobs.view(j)), agents: store.list('agents').filter(a => !isInternal(a)), teams: store.list('teams'), links: store.list('links'), channels: store.list('channels').map(c => ({ id: c.id, name: c.name, niche: c.niche, networks: ['youtube', 'instagram', 'tiktok'].filter(k => c.networks?.[k]).map(k => `${k} @${c.networks[k]}`).join(' '), postador: !!c.postadorId })), routines: store.list('routines').map(r => ({ id: r.id, name: r.name, status: r.status, when: r.trigger?.type === 'time' ? (r.trigger.freq === 'daily' ? `todo dia às ${r.trigger.time}` : `semanal às ${r.trigger.time}`) : r.trigger?.type === 'file' ? 'quando chega arquivo' : 'manual' })), projects: store.list('projects').filter(p => !isInternal(p)), connected: connSet, skills, terminals: terminals.list().filter(t => t.alive).map(t => ({ id: t.id, title: t.title, project: t.project, cwd: t.cwd, tail: (() => { try { return terminals.tail(t.id, 600); } catch { return ''; } })() })) };
+  const routing = quotaHeadroom(store, connSet);
+  return { routing, models, mediaOnlyReview: pol.careful !== true, providerNames: Object.fromEntries(allConn.map(c => [c.id, c.name])), policyLine: policyPromptLine(store, connSet, routing), aletheReport: aletheCommandReport(store, { connected: connSet, routing, runs }), focusInfo, runs, plansProposed: store.list('plans').filter(p => p.status === 'proposed').length, flows: store.list('flows').slice(-30).map(f => ({ id: f.id, teamId: f.teamId, status: f.status, verdict: f.verdict || null, objective: f.objective })), folderJobs: store.list('folderjobs').map(j => folderJobs.view(j)), agents: store.list('agents').filter(a => !isInternal(a)), teams: store.list('teams'), links: store.list('links'), channels: store.list('channels').map(c => ({ id: c.id, name: c.name, niche: c.niche, networks: ['youtube', 'instagram', 'tiktok'].filter(k => c.networks?.[k]).map(k => `${k} @${c.networks[k]}`).join(' '), postador: !!c.postadorId })), routines: store.list('routines').map(r => ({ id: r.id, name: r.name, status: r.status, when: r.trigger?.type === 'time' ? (r.trigger.freq === 'daily' ? `todo dia às ${r.trigger.time}` : `semanal às ${r.trigger.time}`) : r.trigger?.type === 'file' ? 'quando chega arquivo' : 'manual' })), projects: store.list('projects').filter(p => !isInternal(p)), connected: connSet, skills, terminals: terminals.list().filter(t => t.alive).map(t => ({ id: t.id, title: t.title, project: t.project, cwd: t.cwd, tail: (() => { try { return terminals.tail(t.id, 600); } catch { return ''; } })() })) };
 };
 // Projetos criados pelo Assistente nascem como pasta nova aqui (nunca em uma pasta existente do computador).
+// Preferências de layout ficam em settings para não sobrescrever dados do projeto.
+const workspaceSettingsId = id => 'workspace:' + (id || 'geral');
+function saveWorkspace(id, layout) {
+  const project = id ? store.get('projects', id) : null;
+  if (id && (!project || isInternal(project))) throw new Error('Projeto não encontrado.');
+  if (!layout || typeof layout !== 'object' || Array.isArray(layout)) throw new Error('Layout inválido.');
+  const size = (value, min, max, fallback) => Number.isFinite(value) ? Math.round(Math.min(max, Math.max(min, value))) : fallback;
+  const value = {
+    preset: ['padrao', 'video', 'codigo', 'personalizado'].includes(layout.preset) ? layout.preset : 'padrao',
+    nico: ['auto', 'dock', 'float'].includes(layout.nico) ? layout.nico : 'auto',
+    focus: layout.focus === true,
+    center: layout.center === 'browser' ? 'browser' : 'page',
+    nicoW: size(layout.nicoW, 320, 640, 380),
+    bdW: size(layout.bdW, 360, 4096, 640),
+  };
+  store.put('settings', { id: workspaceSettingsId(id), layout: value });
+  return value;
+}
 const workspaceDir = () => process.env.CODE_ROOM_WORKSPACE || join(homedir(), 'Documents', 'CodeRoom', 'Projetos');
 // Pastas que nunca recebem um projeto novo (sistema, programas, chaves e a raiz do disco).
 const forbiddenParent = p => { const l = resolve(p).toLowerCase().replace(/\//g, '\\'); return /^[a-z]:\\?$/.test(l) || /^[a-z]:\\(windows|program files|program files \(x86\)|programdata)(\\|$)/.test(l) || /\\(\.ssh|\.gnupg)(\\|$)/.test(l) || /\\appdata\\(roaming|local\\(programs|packages|microsoft))(\\|$)/.test(l); };
@@ -683,7 +702,12 @@ const handle = async (req, res) => {
           agents: store.list('agents').filter(x => !isInternal(x)),
           runs: tasks, runtime: { version: VERSION, lastSeq: store.lastSeq() },
         }));
-        const out = { previewOrigin: previewOn && auth === 'master' && isLocal(ip) ? `http://127.0.0.1:${previewPort}` : null, folderJobs: store.list('folderjobs').map(j => folderJobs.view(j)), notices: store.list('notices').filter(n => !n.seen).sort((a, b) => b.at.localeCompare(a.at)).slice(0, 5), projects: store.list('projects').filter(x => !isInternal(x)).map(x => ({ ...x, teamIds: projectTeamIds(x) })), agents: store.list('agents').filter(x => !isInternal(x)), teams: store.list('teams'), links: store.list('links'), channels: store.list('channels'), recipes: store.list('recipes').sort((x, y) => x.name.localeCompare(y.name)), recipeRuns: store.list('recipeRuns').sort((x, y) => y.createdAt.localeCompare(x.createdAt)).slice(0, 30), batches: store.list('batches').sort((x, y) => y.createdAt.localeCompare(x.createdAt)), posts: store.list('posts').sort((x, y) => y.createdAt.localeCompare(x.createdAt)).slice(0, 100), batchCosts: orchestrator.batches.costs(), runs: tasks, socialProposals: store.list('socialPosts').filter(x => x.status === 'proposta').sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 20), subtasks: store.list('subtasks').filter(x => x.status === 'proposed').sort((a, b) => b.at.localeCompare(a.at)).slice(0, 20), plans: store.list('plans').sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 20).map(p => ({ id: p.id, status: p.status, errors: p.errors, request: p.request.slice(0, 200), projectId: p.projectId, flowId: p.flowId, plan: p.plan, createdAt: p.createdAt })), flows: store.list('flows').map(f => ({ id: f.id, kind: f.kind, status: f.status, verdict: f.verdict, objective: f.objective.slice(0, 200), projectId: f.projectId, teamId: f.teamId })), routines: store.list('routines').map(r => ({ ...r, running: routines.isRunning(r) })), limits: store.get('settings', 'limits') || {}, prices: store.get('settings', 'prices') || {}, connectors: connectors().map(({ path, ...c }) => ({ ...c, available: !!path })), runtime: { memoryMB: Math.round(process.memoryUsage().rss / 1048576), version: VERSION, ...runner.status(), lastSeq: store.lastSeq() } };
+        const workspaceIds = ['geral', ...store.list('projects').filter(x => !isInternal(x)).map(x => x.id)];
+        const workspace = Object.fromEntries(workspaceIds.flatMap(id => {
+          const saved = store.get('settings', workspaceSettingsId(id));
+          return saved ? [[id, saved.layout]] : [];
+        }));
+        const out = { workspace, orchestrationPolicy: getPolicy(store), previewOrigin: previewOn && auth === 'master' && isLocal(ip) ? `http://127.0.0.1:${previewPort}` : null, folderJobs: store.list('folderjobs').map(j => folderJobs.view(j)), notices: store.list('notices').filter(n => !n.seen).sort((a, b) => b.at.localeCompare(a.at)).slice(0, 5), projects: store.list('projects').filter(x => !isInternal(x)).map(x => ({ ...x, teamIds: projectTeamIds(x) })), agents: store.list('agents').filter(x => !isInternal(x)), teams: store.list('teams'), links: store.list('links'), channels: store.list('channels'), recipes: store.list('recipes').sort((x, y) => x.name.localeCompare(y.name)), recipeRuns: store.list('recipeRuns').sort((x, y) => y.createdAt.localeCompare(x.createdAt)).slice(0, 30), batches: store.list('batches').sort((x, y) => y.createdAt.localeCompare(x.createdAt)), posts: store.list('posts').sort((x, y) => y.createdAt.localeCompare(x.createdAt)).slice(0, 100), batchCosts: orchestrator.batches.costs(), runs: tasks, socialProposals: store.list('socialPosts').filter(x => x.status === 'proposta').sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 20), subtasks: store.list('subtasks').filter(x => x.status === 'proposed').sort((a, b) => b.at.localeCompare(a.at)).slice(0, 20), plans: store.list('plans').sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 20).map(p => ({ id: p.id, status: p.status, errors: p.errors, request: p.request.slice(0, 200), projectId: p.projectId, flowId: p.flowId, plan: p.plan, createdAt: p.createdAt })), flows: store.list('flows').map(f => ({ id: f.id, kind: f.kind, status: f.status, verdict: f.verdict, objective: f.objective.slice(0, 200), projectId: f.projectId, teamId: f.teamId })), routines: store.list('routines').map(r => ({ ...r, running: routines.isRunning(r) })), limits: store.get('settings', 'limits') || {}, prices: store.get('settings', 'prices') || {}, connectors: connectors().map(({ path, ...c }) => ({ ...c, available: !!path })), runtime: { memoryMB: Math.round(process.memoryUsage().rss / 1048576), version: VERSION, ...runner.status(), lastSeq: store.lastSeq() } };
         return send(res, 200, out);
       }
       if (get && p === '/api/models') { masterOnly(auth); return send(res, 200, await modelSuggestions(url.searchParams.get('provider') || '')); }
@@ -763,6 +787,15 @@ const handle = async (req, res) => {
       if (get && p === '/api/browser/ports') {
         const ports = await scanLocalPorts({ excludePort: port });
         return send(res, 200, { ports: ports.filter(x => x.port !== previewPort).map(x => ({ ...x, proxyUrl: `/lp/${x.port}/${mintToken(key, `lp:${x.port}`)}/` })) });
+      }
+      if (get && p === '/api/browser/studio-selection') {
+        const project = store.get('projects', url.searchParams.get('projectId') || '');
+        const tp = Number(url.searchParams.get('port')), studioId = url.searchParams.get('studioId') || '';
+        if (!project || isInternal(project) || project.area === 'Financeiro') return send(res, 404, { selection: null });
+        if (!Number.isInteger(tp) || tp < 1024 || tp > 65535 || tp === port || tp === previewPort || studioId.length > 150) {
+          return send(res, 400, { error: 'Endereço local do HyperFrames inválido.' });
+        }
+        return send(res, 200, { selection: await studioSelection(tp, studioId, project.path) });
       }
       if (get && p === '/api/browser/proxy-token') {
         const tp = Number(url.searchParams.get('port'));
@@ -864,6 +897,11 @@ const handle = async (req, res) => {
           return send(res, 200, { id, listening: false });
         }
         if (p === '/api/voice/result') { masterOnly(auth); const id = String(b.id || ''); if (!/^[\w-]{36}$/.test(id)) throw new Error('Pedido de voz inválido.'); voiceGlobal.results.set(id, { text: String(b.text || '').slice(0, 8000), at: Date.now() }); for (const [k, v] of voiceGlobal.results) if (Date.now() - v.at > 120000) voiceGlobal.results.delete(k); return send(res, 200, { ok: true }); }
+        if (p === '/api/nico/open') {
+          masterOnly(auth);
+          store.event('_hotkey', { type: 'nico_open', at: new Date().toISOString() });
+          return send(res, 200, { ok: true });
+        }
         if (p === '/api/voice-hotkey') {
           masterOnly(auth);
           store.event('_hotkey', { type: 'voice_hotkey', at: new Date().toISOString() });
@@ -871,6 +909,18 @@ const handle = async (req, res) => {
         }
         if (p === '/api/network') { masterOnly(auth); netCfg = saveNetwork(data, { lan: b.lan === true, tailscale: b.tailscale === true }); await syncListeners(); return send(res, 200, await networkView()); }
         if (p === '/api/usage/refresh') {
+          masterOnly(auth);
+          if (b.provider === 'agy') {
+            const agy = connectors().find(x => x.id === 'agy');
+            if (!agy?.path) throw new Error('Antigravity não encontrado.');
+            const out = await new Promise(r => execFile(agy.path, ['--print-timeout', '15s', '--print=/usage'], {
+              cwd: tmpdir(), timeout: 20000, windowsHide: true, maxBuffer: 128 * 1024,
+            }, (error, stdout) => r(error ? '' : stdout)));
+            const v = agyFromUsage(out);
+            if (!v) throw new Error('O Antigravity não devolveu a leitura de limites agora.');
+            store.put('settings', { id: 'limits:agy', windows: v.windows, observedAt: v.observedAt, source: v.source });
+            return send(res, 200, { providers: limitsView(store), now: new Date().toISOString() });
+          }
           // Leitura sob demanda dos limites do Claude: uma chamada mínima (usa um pouco da sua cota). Só quando você pede.
           const c = connectors().find(x => x.id === 'claude'); if (!c?.path) throw new Error('Claude Code não encontrado.');
           const out = await new Promise(r => execFile(c.path, ['--print', '--verbose', '--output-format', 'stream-json', '--permission-mode', 'plan', '--model', 'sonnet', 'Responda apenas: ok'], { cwd: tmpdir(), timeout: 90000, windowsHide: true, maxBuffer: 8e6 }, (e, so) => r(String(so || ''))));
@@ -926,6 +976,7 @@ const handle = async (req, res) => {
           const usedBy = [...store.list('routines').filter(r => r.projectId === pj.id), ...store.list('folderjobs').filter(j => j.projectId === pj.id)]; if (usedBy.length) throw new Error(`Há rotinas ou pastas de entrada neste projeto: ${usedBy.slice(0, 3).map(r => r.name || r.id).join(', ')}. Exclua ou mova antes.`);
           for (const l of store.list('links')) if (l.projectId === pj.id) store.remove('links', l.id);
           if (store.get('contexts', pj.id)) store.remove('contexts', pj.id);
+          store.remove('settings', workspaceSettingsId(pj.id));
           store.remove('projects', pj.id); store.event('_records', { type: 'record', kind: 'projects', id: pj.id, at: new Date().toISOString() }); return send(res, 200, { ok: true, name: pj.name, path: pj.path });
         }
         if ((m = p.match(/^\/api\/teams\/([a-zA-Z0-9-]+)\/delete$/))) {
@@ -968,7 +1019,7 @@ const handle = async (req, res) => {
         if (p.startsWith('/api/assistant/')) {
           masterOnly(auth); const a = p.slice('/api/assistant/'.length);
           if (a === 'brief') return send(res, 202, await assistant.brief({ provider: b.provider }));
-          if (a === 'ask') return send(res, 202, await assistant.ask(text(b.text, 4000), { origin: isLocal(ip) ? 'local' : 'remote', projectId: typeof b.projectId === 'string' ? b.projectId : null, screen: typeof b.screen === 'string' ? b.screen : '', extraDir: typeof b.extraDir === 'string' ? b.extraDir : null, readOnly: b.readOnly === true, image: typeof b.image === 'string' ? b.image : null }));
+          if (a === 'ask') return send(res, 202, await assistant.ask(text(b.text, 4000), { origin: isLocal(ip) ? 'local' : 'remote', projectId: typeof b.projectId === 'string' ? b.projectId : null, screen: typeof b.screen === 'string' ? b.screen : '', extraDir: typeof b.extraDir === 'string' ? b.extraDir : null, readOnly: b.readOnly === true, projectRead: isLocal(ip) && b.readOnly === true && b.projectRead === true, image: typeof b.image === 'string' ? b.image : null }));
           if (a === 'reset') return send(res, 200, await assistant.reset());
           if (a === 'thread/new') return send(res, 200, await assistant.newThread({ projectId: typeof b.projectId === 'string' ? b.projectId : null }));
           if (a === 'thread/select') return send(res, 200, await assistant.selectThread(text(b.id, 40)));
@@ -1007,6 +1058,11 @@ const handle = async (req, res) => {
             const r = await assistant.apply(text(b.messageId, 80), Number(b.index), { guard: act => { if (!mobileAllowsAction(act)) throw Object.assign(new Error('Esta ação mexe no computador ou em permissões e só pode ser aprovada no próprio computador.'), { status: 403 }); } });
             return send(res, 200, { ...r, status: cleanMob(r.status) });
           }
+        }
+        if (p === '/api/workspace') {
+          masterOnly(auth);
+          if (typeof b.projectId !== 'string') throw new Error('Informe o projeto do layout.');
+          return send(res, 200, saveWorkspace(b.projectId, b.layout));
         }
         if (p === '/api/orchestration/policy') {
           masterOnly(auth);

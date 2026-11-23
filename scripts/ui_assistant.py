@@ -103,7 +103,9 @@ with Servico(falsos=['claude.exe']) as servico:
         def menu_open():
             if not pg.is_visible('#cw-drawer'): pg.click('.cw-menu-btn'); nap(0.3)
         def menu_close():
-            if pg.is_visible('#cw-drawer'): sc = pg.locator('.cw-scrim').bounding_box(); pg.click('.cw-scrim', position={'x': sc['width'] - 12, 'y': sc['height'] / 2})   # perto da borda direita, fora do menu, em qualquer largura do Nico; nap(0.3)
+            if pg.is_visible('#cw-drawer'):
+                pg.keyboard.press('Escape')
+                pg.locator('#cw-drawer').wait_for(state='hidden')
         check('cabeçalho limpo: as conversas não ficam soltas no topo', pg.locator('.cw-dr-list').count() == 0 and pg.is_visible('.cw-menu-btn'))
         menu_open(); check('o menu ☰ mostra as conversas e o botão de nova', pg.is_visible('.cw-dr-list li.on') and pg.is_visible('[data-act=asst-new-thread]') and pg.is_visible('[data-act=asst-autonomy]')); pg.keyboard.press('Escape'); nap(0.3); check('Esc fecha o menu', pg.locator('#cw-drawer').count() == 0)
         pg.click('.as-empty .chip >> nth=2'); check('sugestão preenche a barra do chat sem enviar', 'equipe' in pg.input_value('#mission') and not [c for c in calls if c[0] == 'ask'])

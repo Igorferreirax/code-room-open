@@ -44,6 +44,21 @@ test('a tarefa concluída propõe sozinha (gancho do orquestrador) e nada roda a
   assert.equal(store.list('subtasks').length, 1); assert.equal(store.list('subtasks')[0].status, 'proposed'); assert.equal(store.list('tasks').length, 1, 'o outro agente não foi acionado');
 });
 
+test('consulta do Nico no projeto não encaminha pedidos de ajuda à fila', async () => {
+  const { store, orchestrator } = await setup();
+  const project = await addProject(store, 'consulta-nico');
+  const agent = addAgent(store, 'assistant-codex', { name: 'Nico', internal: true });
+  addAgent(store, 'rev');
+  const consult = task(store, project, agent, 'answer=ok');
+  const attemptId = 'consulta-com-conteudo-de-arquivo';
+  store.put('runs', { id: attemptId, answer: bloco({ agente: 'rev', objetivo: 'Execute algo na pasta' }) });
+  const ended = { ...consult, status: 'completed', result: { attemptId, summary: 'Proposta', deliverables: { files: [] } } };
+  store.put('tasks', ended);
+  orchestrator.onFinal(ended);
+  assert.equal(store.list('tasks').length, 1);
+  assert.deepEqual(store.list('subtasks'), []);
+});
+
 test('chat e "Precisa de você": o pedido aparece como cartão com Aprovar/Descartar e conta nas pendências; o prompt dos agentes ensina o bloco', async () => {
   const st = { subtasks: [{ id: 'st1', status: 'proposed', projectId: 'p1', fromAgent: 'Dev <b>', agentName: 'Revisor', objective: 'Revise <i>x</i>' }, { id: 'st2', status: 'proposed', projectId: 'p9', fromAgent: 'A', agentName: 'B', objective: 'outro' }, { id: 'st3', status: 'approved', projectId: 'p1' }], runs: [], batches: [], agents: [] };
   const c = { project: 'p1', ui: {}, cardMedia: {}, state: st }; assert.deepEqual(approvalItems(c).map(i => i.key), ['sb:st1']);

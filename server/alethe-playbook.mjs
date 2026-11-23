@@ -26,7 +26,7 @@ const DEFAULT_POLICY = Object.freeze({ id: 'orchestrationPolicy', goal: 'balance
 
 export function getPolicy(store) {
   const saved = store.get('settings', 'orchestrationPolicy') || {};
-  const goal = GOALS[saved.goal] ? saved.goal : 'balanced';
+  const goal = Object.hasOwn(GOALS, saved.goal) ? saved.goal : 'balanced';
   return {
     id: 'orchestrationPolicy',
     goal,
@@ -40,7 +40,7 @@ export function getPolicy(store) {
 
 export function savePolicy(store, patch = {}) {
   const cur = getPolicy(store);
-  const goal = patch.goal !== undefined ? (GOALS[patch.goal] ? patch.goal : cur.goal) : cur.goal;
+  const goal = patch.goal !== undefined ? (Object.hasOwn(GOALS, patch.goal) ? patch.goal : cur.goal) : cur.goal;
   const careful = patch.careful !== undefined ? patch.careful === true : cur.careful;
   const directExec = patch.directExec !== undefined ? patch.directExec === true : cur.directExec;
   const autoFallback = patch.autoFallback !== undefined ? patch.autoFallback === true : cur.autoFallback;
@@ -57,47 +57,45 @@ export function savePolicy(store, patch = {}) {
 export function pickFallbackProvider(store, failedProvider, connected = new Set(), { hasExtraDir = false, isFinance = false } = {}) {
   if (isFinance) return null;
   const on = connected instanceof Set ? connected : new Set(connected || []);
-  const { byId } = quotaHeadroom(store, on);
-  const candidates = ['codex', 'claude', 'agy', ...[...on].filter(x => x.startsWith('x-'))]
-    .filter((p, idx, arr) => arr.indexOf(p) === idx && on.has(p) && p !== failedProvider && p !== 'hermes' && !(hasExtraDir && p === 'agy') && !byId[p]?.critical);
-  return candidates[0] || null;
+  const candidates = ['codex', 'claude', 'agy'].filter(id => on.has(id) && id !== failedProvider && !(hasExtraDir && id === 'agy'));
+  const { executionOrder, policy } = quotaHeadroom(store, new Set(candidates));
+  return executionOrder.find(id => !policy.conserve.includes(id)) || null;
 }
 
 export function quotaHeadroom(store, connected = new Set()) {
   const on = connected instanceof Set ? connected : new Set(connected || []);
   const providers = limitsView(store), now = Date.now(), byId = {};
   for (const p of providers) {
-    const wins = (p.windows || []).filter(w => Number.isFinite(w.usedPercent) && (!w.resetsAt || Date.parse(w.resetsAt) > now));
+    const observed = Date.parse(p.observedAt);
+    const fresh = Number.isFinite(observed) && observed <= now && now - observed < 30 * 60 * 1000;
+    const wins = fresh ? (p.windows || []).filter(w => (p.id !== 'agy' || String(w.id).startsWith('gemini:')) && Number.isFinite(w.usedPercent) && (!w.resetsAt || Date.parse(w.resetsAt) > now)) : [];
     const maxUsed = wins.length ? Math.max(...wins.map(w => w.usedPercent)) : null;
-    byId[p.id] = { id: p.id, name: p.name, usedPercent: maxUsed, sparePercent: maxUsed == null ? null : Math.max(0, Math.round(100 - maxUsed)), tight: maxUsed != null && maxUsed >= 75, critical: maxUsed != null && maxUsed >= 90, windows: wins };
+    byId[p.id] = { id: p.id, name: p.name, usedPercent: maxUsed, sparePercent: maxUsed == null ? null : Math.max(0, Math.round(100 - maxUsed)), tight: maxUsed != null && maxUsed >= 80, critical: maxUsed != null && maxUsed >= 95, observedAt: p.observedAt, windows: wins };
   }
   const policy = getPolicy(store), conserved = new Set(policy.conserve);
-  const candidates = [...on].filter(id => id !== 'hermes');
-  const scoreExec = id => {
-    let s = id === 'codex' ? 35 : id === 'claude' ? 25 : id === 'agy' ? 20 : 15;
-    if (conserved.has(id)) s -= 40;
-    const q = byId[id];
-    if (q?.critical) s -= 60;
-    else if (q?.tight) s -= 25;
-    else if (q?.sparePercent != null) s += Math.round(q.sparePercent / 5);
-    return s;
-  };
-  const bestExec = candidates.slice().sort((a, b) => scoreExec(b) - scoreExec(a))[0] || null;
-  const bestLead = (['claude', 'codex', 'agy'].find(p => on.has(p) && !byId[p]?.critical) || candidates[0] || null);
-  return { byId, bestLead, bestExec, policy };
+  const candidates = [...on].filter(id => id !== 'hermes' && !byId[id]?.critical);
+  const priority = id => (conserved.has(id) ? 4 : 0) + (byId[id]?.tight ? 2 : byId[id]?.usedPercent == null ? 1 : 0);
+  const rank = (order, bySpare = false) => [
+    ...order.filter(id => candidates.includes(id)),
+    ...candidates.filter(id => !order.includes(id)),
+  ].sort((a, b) => priority(a) - priority(b) || (bySpare ? (byId[b]?.sparePercent ?? 0) - (byId[a]?.sparePercent ?? 0) : 0));
+  const executionOrder = rank(policy.goal === 'max' ? ['claude', 'codex', 'agy'] : ['codex', 'claude', 'agy'], policy.goal === 'save');
+  const [bestLead = null] = rank(['claude', 'codex', 'agy']);
+  return { byId, bestLead, bestExec: executionOrder[0] || null, executionOrder, policy };
 }
 
-export function policyPromptLine(store, connected = new Set()) {
-  const { byId, bestLead, bestExec, policy } = quotaHeadroom(store, connected);
+export function policyPromptLine(store, connected = new Set(), routing = quotaHeadroom(store, connected)) {
+  const { byId, bestLead, bestExec, policy } = routing;
   const qParts = Object.values(byId).filter(x => x.usedPercent != null).map(x => `${x.id}: ${Math.round(x.usedPercent)}% usado${x.tight ? ' (POUPAR)' : ''}`);
   const lines = [`Política de orquestração ativa: perfil=${GOALS[policy.goal].label} (${policy.goal})${policy.careful ? ' · MODO CUIDADOSO (prefira leitura antes de escrever e revisão)' : ''}${policy.conserve.length ? ` · poupar: ${policy.conserve.join(', ')}` : ''}.`];
-  if (bestLead || bestExec) lines.push(`Rota sugerida agora (planejar grande, executar enxuto): planejar/revisar=${bestLead || '—'}${policy.goal === 'save' && bestLead === 'claude' ? ' (sonnet/haiku nas tarefas simples)' : ''} · executar=${bestExec || '—'}${qParts.length ? ` · janelas: ${qParts.join(', ')}` : ''}.`);
+  if (bestLead || bestExec) lines.push(`Rota sugerida agora (planejar grande, executar enxuto): planejar/revisar=${bestLead || '—'} · executar=${bestExec || '—'}${qParts.length ? ` · janelas: ${qParts.join(', ')}` : ''}.`);
+  lines.push('Pedido simples: use um especialista já disponível. Divida só quando houver entregas distintas, com responsável, escopo de arquivos e critérios verificáveis. Leitura em paralelo; escritas na mesma pasta em sequência. Revisão independente quando pedida, no modo cuidadoso ou quando o risco justificar. Respeite a IA que a pessoa escolher.');
   if (policy.rules.length) lines.push(`Regras permanentes da pessoa: ${policy.rules.join(' | ')}`);
   return lines.join('\n');
 }
 
 export function aletheCommandReport(store, world = {}) {
-  const { byId, bestLead, bestExec, policy } = quotaHeadroom(store, world.connected);
+  const { byId, bestLead, bestExec, policy } = world.routing || quotaHeadroom(store, world.connected);
   const qLines = Object.values(byId).map(x => `- **${x.name}**: ${x.usedPercent == null ? 'janela sem leitura recente' : `${Math.round(x.usedPercent)}% usado (${x.sparePercent}% livre)${x.critical ? ' — CRÍTICO' : x.tight ? ' — atenção' : ''}`}`);
   const runs = world.runs || [], recentOk = runs.filter(r => r.status === 'completed').length, recentRun = runs.filter(r => ['running', 'queued'].includes(r.status)).length;
   return [

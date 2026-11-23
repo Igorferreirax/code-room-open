@@ -1,12 +1,6 @@
-﻿# Nico de mesa: o assistente que fica fora do Code Room, desenhado pelo próprio Windows (janela transparente, sempre por
-# cima, que nunca rouba o foco do campo em que você está). Sem dependências.
-# - Code Room aberto mas atrás de outro programa: ilha no topo da tela com o Nico e o que está rodando.
-# - Code Room minimizado (janela do app ou aba do navegador): só o Nico, solto; arraste para onde quiser (a posição fica guardada).
-# - Segurando Ctrl direito: vira a esfera neural enquanto ouve e volta a ser o bot quando você solta.
-# - Pedido de permissão: anel âmbar; tarefa concluída: pulinho. Clique na ilha (ou dois cliques no Nico) volta ao Code Room.
-# Carregado pela bandeja.ps1 (usa $port e $menu de lá).
-
-Add-Type -ReferencedAssemblies 'System.Windows.Forms', 'System.Drawing', 'System.Web.Extensions' -TypeDefinition @"
+﻿# Nico compacto do Windows. A bandeja abre a bola quando a janela desta instância é minimizada.
+# Dois cliques voltam à conversa e arrastar reposiciona a bola.
+$fonteNico = @"
 using System;
 using System.IO;
 using System.Net;
@@ -45,14 +39,18 @@ public class CrNicoMesa : Form {
   protected override bool ShowWithoutActivation { get { return true; } }
   protected override CreateParams CreateParams { get { CreateParams cp = base.CreateParams; cp.ExStyle |= 0x80000 | 0x08000000 | 0x80 | 0x8; return cp; } }
 
-  public static CrNicoMesa Eu; public static bool Ligado = true; public static Action AoEsconder; public static Action<string> AoPedir;
+  public static CrNicoMesa Eu; public static Action AoAbrir; public static Action<string> AoPedir;
   static string Base = "", ChaveArq = "", PosArq = "";
   static IntPtr Janela = IntPtr.Zero;
+  static string Titulo = "";
+  const int CAIXA = 144, RAIO = 30;
+  int estadoJanela = 2;
+  double proximaBusca;
   static volatile Dictionary<string, object> pulso;
 
   float S = 1f; int modo = -1; Bitmap bmp; int bw, bh;
   double t, listen, listenAlvo, escreve, squish, squishV, blink, nextBlink = 2, dizzy, jump, lookX, lookY, amp, doneT;
-  int prevRunning, prevApprovals; List<DateTime> cliques = new List<DateTime>(); string nome = "Nico", status = "pronto", humor = "idle";
+  int prevRunning, prevApprovals; List<DateTime> cliques = new List<DateTime>(); string humor = "idle";
   Point livre; bool temLivre, apertado, arrastou; Point apertoTela, janelaNoAperto;
   Stopwatch relogio = Stopwatch.StartNew(); double ultimo;
   double[] px, py, pz, ps; Random rnd = new Random();
@@ -60,6 +58,7 @@ public class CrNicoMesa : Form {
 
   public static void Iniciar(int port, string dataDir) {
     try { SetProcessDPIAware(); } catch {}
+    Titulo = "Code Room · " + port;
     Base = "http://127.0.0.1:" + port; ChaveArq = Path.Combine(dataDir, "access.key"); PosArq = Path.Combine(dataDir, "nico-mesa.txt");
     Eu = new CrNicoMesa();
     Thread th = new Thread(Pulsar); th.IsBackground = true; th.Start();
@@ -71,30 +70,41 @@ public class CrNicoMesa : Form {
     for (int i = 0; i < n; i++) { double y = 1 - (i / (double)(n - 1)) * 2, rr = Math.Sqrt(1 - y * y), th = i * 2.399963; px[i] = Math.Cos(th) * rr; py[i] = y; pz[i] = Math.Sin(th) * rr; ps[i] = rnd.NextDouble(); }
     try { string[] p = File.ReadAllText(PosArq).Split(','); livre = new Point(int.Parse(p[0]), int.Parse(p[1])); temLivre = Screen.FromPoint(livre).WorkingArea.Contains(livre); } catch {}
     menu = new ContextMenuStrip();
-    menu.Items.Add("Abrir o Code Room", null, delegate { Restaurar(); });
-    menu.Items.Add("Esconder o Nico de mesa", null, delegate { Ligado = false; if (AoEsconder != null) AoEsconder(); });
-    quadro = new System.Windows.Forms.Timer(); quadro.Interval = 33; quadro.Tick += delegate { Quadro(); }; quadro.Start();
+    menu.Items.Add("Conversar com o Nico", null, delegate { if (AoAbrir != null) AoAbrir(); });
+    quadro = new System.Windows.Forms.Timer(); quadro.Interval = 180; quadro.Tick += delegate { Quadro(); }; quadro.Start();
   }
 
-  // Código do Code Room: 0 = minimizado; 1 = visível; 2 = fechado. Janela do app: título "Code Room" ou "(N) Code Room".
-  // Janela do app ("Code Room", "(2) Code Room") ou aba do navegador ("Code Room - Google Chrome", "(2) Code Room – Microsoft Edge").
-  static bool EhCodeRoom(string s) {
-    string t = System.Text.RegularExpressions.Regex.Replace(s, @"^\(\d+\) ", "");
-    return t == "Code Room" || t.StartsWith("Code Room - ") || t.StartsWith("Code Room – ") || t.StartsWith("Code Room — ");
+  // 0 = minimizado; 1 = visível; 2 = sem janela reconhecida. A porta distingue instalações.
+  static string TituloLimpo(string titulo) {
+    return System.Text.RegularExpressions.Regex.Replace(titulo, @"^\(\d+\) ", "");
   }
   static int Estado() {
-    int vis = 0, min = 0; IntPtr achada = IntPtr.Zero;
+    IntPtr visivel = IntPtr.Zero, minimizada = IntPtr.Zero, frente = GetForegroundWindow();
     EnumWindows(delegate(IntPtr h, IntPtr l) {
       if (!IsWindowVisible(h)) return true;
-      StringBuilder tt = new StringBuilder(256); GetWindowText(h, tt, 256); string s = tt.ToString();
-      if (!EhCodeRoom(s)) return true;
-      StringBuilder c = new StringBuilder(128); GetClassName(h, c, 128); if (!c.ToString().StartsWith("Chrome_WidgetWin")) return true;
-      if (IsIconic(h)) { min++; if (achada == IntPtr.Zero) achada = h; } else { vis++; achada = h; }
-      return true;
+      StringBuilder tt = new StringBuilder(256); GetWindowText(h, tt, 256);
+      string titulo = TituloLimpo(tt.ToString());
+      bool app = titulo == Titulo;
+      if (!app && !titulo.StartsWith(Titulo + " - ") && !titulo.StartsWith(Titulo + " – ") && !titulo.StartsWith(Titulo + " — ")) return true;
+      StringBuilder c = new StringBuilder(128); GetClassName(h, c, 128);
+      if (!c.ToString().StartsWith("Chrome_WidgetWin")) return true;
+      if (app) { try { CodeRoom.IconeJanela.Apply(h); } catch {} }
+      if (IsIconic(h)) { if (minimizada == IntPtr.Zero) minimizada = h; }
+      else if (visivel == IntPtr.Zero || h == frente) visivel = h;
+      return h != frente;
     }, IntPtr.Zero);
-    Janela = achada; return vis > 0 ? 1 : (min > 0 ? 0 : 2);
+    Janela = visivel != IntPtr.Zero ? visivel : minimizada;
+    return visivel != IntPtr.Zero ? 1 : minimizada != IntPtr.Zero ? 0 : 2;
   }
-  public static void Restaurar() { if (Janela != IntPtr.Zero) { ShowWindow(Janela, 9); SetForegroundWindow(Janela); } }
+  public static bool Restaurar() {
+    int estado = Estado();
+    if (estado == 2) return false;
+    if (estado == 0) ShowWindow(Janela, 9);
+    return SetForegroundWindow(Janela) || GetForegroundWindow() == Janela;
+  }
+  public static bool DeveFlutuar(int estado, string tela) {
+    return estado == 0 || (estado == 2 && tela == "escondida");
+  }
 
   static void Pulsar() {
     while (true) {
@@ -112,28 +122,24 @@ public class CrNicoMesa : Form {
 
   void Quadro() {
     double agora = relogio.Elapsed.TotalSeconds, dt = Math.Min(0.06, agora - ultimo); ultimo = agora; t += dt;
-    int st = Estado(); Dictionary<string, object> p = pulso;
+    if (agora >= proximaBusca) { estadoJanela = Estado(); proximaBusca = agora + 0.2; }
+    int st = estadoJanela; Dictionary<string, object> p = pulso;
     string voz = Txt(p, "voice"); bool ouvindo = voz == "listening" || Txt(p, "listening") == "True", escrevendo = voz == "transcribing";
     bool frente = st == 1 && GetForegroundWindow() == Janela;
-    // A própria página diz se está à vista (vale também para uma aba do navegador); sem esse aviso, vale o título da janela.
+    // A janela nativa prevalece ao minimizar. A presença cobre abas fora do app.
     string tela = Txt(p, "tela");
-    if (tela != "") { st = tela == "escondida" ? 0 : 1; frente = tela == "frente"; }
-    // Com o Code Room na frente, a esfera da própria tela mostra a escuta: aqui fica escondido (eram duas animações).
-    int novo = !Ligado ? 0 : st == 0 ? 2 : (!frente && (st == 1 || ouvindo || escrevendo)) ? 1 : 0;
+    if (st == 2 && tela == "frente") frente = true;
+    int novo = DeveFlutuar(st, tela) ? 2 : 0;
     if (novo != modo) Mudar(novo);
-    int running = Num(p, "running"), queued = Num(p, "queued"), approvals = Num(p, "approvals");
+    int running = Num(p, "running"), approvals = Num(p, "approvals");
     if (prevRunning > 0 && running == 0 && approvals == 0) { doneT = 2.5; jump = 1; }
     prevRunning = running;
     if (approvals > prevApprovals && !frente && AoPedir != null) { try { AoPedir(Txt(p, "approval")); } catch {} }
     prevApprovals = approvals;
     if (modo == 0) return;
-    if (p != null) nome = Txt(p, "name") == "" ? "Nico" : Txt(p, "name");
     listenAlvo = ouvindo ? 1 : 0; escreve = escrevendo ? 1 : escreve * 0.9;
     doneT = Math.Max(0, doneT - dt); dizzy = Math.Max(0, dizzy - dt);
     humor = dizzy > 0 ? "dizzy" : doneT > 0 ? "done" : approvals > 0 ? "ask" : (running > 0 || Txt(p, "nico") != "") ? "work" : "idle";
-    status = ouvindo ? "ouvindo… solte Ctrl para escrever" : escrevendo ? "escrevendo…" : p == null ? "conectando…"
-      : approvals > 0 ? "pede permissão: " + Txt(p, "approval") : Txt(p, "nico") != "" ? "pensando…" : doneT > 0 ? "concluiu" : running > 0 ? running + " rodando" + (queued > 0 ? " · " + queued + " na fila" : "") : queued > 0 ? queued + " na fila" : "pronto";
-
     listen += (listenAlvo - listen) * (1 - Math.Pow(0.004, dt));
     amp = listenAlvo > 0 ? Math.Max(0, 0.5 + 0.5 * Math.Sin(t * 7) * Math.Sin(t * 2.3) + (rnd.NextDouble() - 0.5) * 0.3) : amp * 0.9;
     squishV += (-squish * 120 - squishV * 9) * dt; squish = Math.Max(-0.6, Math.Min(0.6, squish + squishV * dt * 6));
@@ -148,23 +154,24 @@ public class CrNicoMesa : Form {
 
   void Mudar(int novo) {
     modo = novo;
+    quadro.Interval = novo == 0 ? 180 : 33;
     if (novo == 0) { Hide(); return; }
-    bw = (int)((novo == 1 ? 320 : 190) * S); bh = (int)((novo == 1 ? 104 : 190) * S);
-    if (bmp != null) bmp.Dispose(); bmp = new Bitmap(bw, bh, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
-    Rectangle wa = Screen.PrimaryScreen.WorkingArea;
-    if (novo == 1) Location = new Point(wa.Left + (wa.Width - bw) / 2, wa.Top);
-    else Location = temLivre ? livre : new Point(wa.Right - bw - (int)(8 * S), wa.Top + (int)(60 * S));
+    bw = bh = (int)(CAIXA * S);
+    if (bmp != null) bmp.Dispose();
+    bmp = new Bitmap(bw, bh, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+    Rectangle wa = temLivre ? Screen.FromPoint(livre).WorkingArea : Screen.PrimaryScreen.WorkingArea;
+    Point inicio = temLivre ? livre : new Point(wa.Right - bw - (int)(8 * S), wa.Top + (int)(45 * S));
+    Location = new Point(Math.Max(wa.Left, Math.Min(wa.Right - bw, inicio.X)), Math.Max(wa.Top, Math.Min(wa.Bottom - bh, inicio.Y)));
     Size = new Size(bw, bh);
     if (!Visible) Show();
   }
-  PointF Centro() { return modo == 1 ? new PointF(36 * S, 33 * S) : new PointF(bw / 2f, bh / 2f - 6 * S); }
+  PointF Centro() { return new PointF(bw / 2f, bh / 2f - 4 * S); }
 
   void Desenhar() {
     using (Graphics g = Graphics.FromImage(bmp)) {
       g.SmoothingMode = SmoothingMode.AntiAlias; g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit; g.Clear(Color.Transparent);
-      PointF c = Centro(); float baseR = (modo == 1 ? 18 : 40) * S, r = baseR * (float)(1 + listen * (modo == 1 ? 0.12 : 0.75));
+      PointF c = Centro(); float baseR = RAIO * S, r = baseR * (float)(1 + listen * 0.66);
       float bob = (float)(Math.Sin(t * 2) * baseR * 0.05), jy = jump > 0 ? -(float)(Math.Abs(Math.Sin(jump * Math.PI * 2)) * baseR * 0.7) : 0;
-      if (modo == 1) Ilha(g);
       float y = c.Y + bob + jy;
       Anel(g, c.X, y, r); Trabalho(g, c.X, y, r);
       Bola(g, c.X, y, r * (float)(1 - 0.35 * listen), (float)(1 - listen));
@@ -172,20 +179,11 @@ public class CrNicoMesa : Form {
     }
     Aplicar();
   }
-  void Ilha(Graphics g) {
-    RectangleF rc = new RectangleF(6 * S, 8 * S, bw - 12 * S, 50 * S);
-    using (GraphicsPath gp = Pilula(rc)) {
-      using (SolidBrush b = new SolidBrush(Color.FromArgb(236, 6, 9, 17))) g.FillPath(b, gp);
-      using (Pen pe = new Pen(Color.FromArgb(humor == "ask" ? 150 : 34, humor == "ask" ? Color.FromArgb(245, 183, 59) : Color.White), 1 * S)) g.DrawPath(pe, gp);
-    }
-    using (Font f1 = new Font("Segoe UI Semibold", 13 * S, GraphicsUnit.Pixel)) using (Font f2 = new Font("Segoe UI", 12 * S, GraphicsUnit.Pixel))
-    using (SolidBrush t1 = new SolidBrush(Color.FromArgb(232, 238, 255))) using (SolidBrush t2 = new SolidBrush(humor == "ask" ? Color.FromArgb(245, 183, 59) : listenAlvo > 0 ? Color.FromArgb(89, 224, 255) : Color.FromArgb(150, 168, 205))) {
-      StringFormat sf = new StringFormat(StringFormatFlags.NoWrap); sf.Trimming = StringTrimming.EllipsisCharacter;
-      g.DrawString(nome, f1, t1, new RectangleF(66 * S, 14 * S, bw - 84 * S, 18 * S), sf);
-      g.DrawString(status, f2, t2, new RectangleF(66 * S, 32 * S, bw - 84 * S, 18 * S), sf);
-    }
+  static GraphicsPath Pilula(RectangleF r) {
+    GraphicsPath path = new GraphicsPath(); float d = r.Height;
+    path.AddArc(r.X, r.Y, d, d, 90, 180); path.AddArc(r.Right - d, r.Y, d, d, 270, 180);
+    path.CloseFigure(); return path;
   }
-  static GraphicsPath Pilula(RectangleF r) { GraphicsPath gp = new GraphicsPath(); float d = r.Height; gp.AddArc(r.X, r.Y, d, d, 90, 180); gp.AddArc(r.Right - d, r.Y, d, d, 270, 180); gp.CloseFigure(); return gp; }
   static void Radial(Graphics g, RectangleF area, PointF centro, Color meio, Color borda) {
     using (GraphicsPath gp = new GraphicsPath()) { gp.AddEllipse(area); using (PathGradientBrush b = new PathGradientBrush(gp)) { b.CenterPoint = centro; b.CenterColor = meio; b.SurroundColors = new Color[] { borda }; g.FillPath(b, gp); } }
   }
@@ -267,17 +265,18 @@ public class CrNicoMesa : Form {
   protected override void OnMouseUp(MouseEventArgs e) {
     if (!apertado) return; apertado = false;
     if (arrastou) { livre = Location; temLivre = true; try { File.WriteAllText(PosArq, livre.X + "," + livre.Y); } catch {} return; }
-    if (modo == 1) { Restaurar(); return; }
     squishV -= 0.9; DateTime agora = DateTime.Now; cliques.RemoveAll(delegate(DateTime d) { return (agora - d).TotalMilliseconds > 900; }); cliques.Add(agora);
     if (cliques.Count >= 3) { dizzy = 2.6; cliques.Clear(); }
   }
-  protected override void OnMouseDoubleClick(MouseEventArgs e) { if (modo == 2 && e.Button == MouseButtons.Left) Restaurar(); }
+  protected override void OnMouseDoubleClick(MouseEventArgs e) { if (modo == 2 && e.Button == MouseButtons.Left && AoAbrir != null) AoAbrir(); }
 }
 "@
-
+$fonteIcone = Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $PSScriptRoot 'icone-janela.cs')
+Add-Type -ReferencedAssemblies 'System.Windows.Forms', 'System.Drawing', 'System.Web.Extensions' -TypeDefinition ($fonteNico + [Environment]::NewLine + $fonteIcone)
+if ($iconPath -and (Test-Path -LiteralPath $iconPath)) {
+  $reabrir = '"' + $ps + '" -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + (Join-Path $PSScriptRoot 'start.ps1') + '"'
+  try { [CodeRoom.IconeJanela]::Configure($iconPath, $port, $reabrir) } catch {}
+}
 [CrNicoMesa]::Iniciar($port, $env:CODE_ROOM_DATA)
-$bolhaItem = New-Object System.Windows.Forms.ToolStripMenuItem('Nico de mesa'); $bolhaItem.CheckOnClick = $true; $bolhaItem.Checked = $true
-$bolhaItem.add_Click({ [CrNicoMesa]::Ligado = $bolhaItem.Checked })
-[CrNicoMesa]::AoEsconder = [Action] { $bolhaItem.Checked = $false }
+[CrNicoMesa]::AoAbrir = [Action] { Invoke-AbrirNico }
 [CrNicoMesa]::AoPedir = [Action[string]] { param($o) $ni.ShowBalloonTip(6000, 'Code Room precisa de você', $(if ($o) { "$o. Abra o Code Room para permitir ou negar." } else { 'Um agente pediu permissão. Abra o Code Room para responder.' }), [System.Windows.Forms.ToolTipIcon]::Warning) }
-$menu.Items.Insert(3, $bolhaItem)

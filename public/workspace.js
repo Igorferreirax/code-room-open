@@ -1,5 +1,5 @@
 // Workspace: como a pessoa quer trabalhar em cada projeto. O projeto guarda pasta, agentes e tarefas; o Workspace guarda
-// quais painéis ficam abertos, qual ocupa o centro e quanto espaço cada um recebe (salvo por projeto, neste navegador).
+// quais painéis ficam abertos, qual ocupa o centro e quanto espaço cada um recebe (salvo por projeto no Code Room).
 // Uma camada só distribui a largura entre a página, o Navegador e o Nico (antes eram três camadas fixas que se cobriam).
 // Redimensionar muda só o layout: não recria a sessão do terminal nem recarrega a prévia.
 export const PRESETS = {
@@ -28,14 +28,31 @@ export function fit(st, { width, rail = 68, browserOpen = false, chatOpen = fals
   return { dock, nico, bd, center, main, narrow: main > 0 && main < 900, tight: main > 0 && main < 640 };
 }
 
-export function createWorkspace({ getProject, browser, terminal, onChange = () => {}, onFit = () => {} }) {
+export function createWorkspace({ getProject, getSaved, persist, onSaveError, getProduction, browser, terminal, onChange = () => {}, onFit = () => {} }) {
   const KEY = 'cr.ws';
   const read = () => { try { return JSON.parse(localStorage.getItem(KEY) || '{}') || {}; } catch { return {}; } };
   const write = all => { try { localStorage.setItem(KEY, JSON.stringify(all)); } catch {} };
   const pid = () => getProject() || 'geral';
-  let st = { ...DEFAULTS, ...(read()[pid()] || {}) }, cur = null, peek = 'browser';   // peek: com a prévia no centro, qual aba está à vista (Página ou Prévia)
+  let st = { ...DEFAULTS }, cur = null, peek = 'browser';
+  const pending = new Map();
   const shell = () => document.getElementById('shell');
-  const save = (patch, { custom = true } = {}) => { st = { ...st, ...patch, ...(custom && st.preset !== 'personalizado' && Object.keys(patch).some(k => k !== 'preset') ? { preset: 'personalizado' } : {}) }; const all = read(); all[pid()] = st; write(all); apply(); onChange(st); };
+  function saveLayout(key, layout) {
+    const all = read(); all[key] = layout; write(all);
+    if (!persist) return;
+    const request = (pending.get(key) || Promise.resolve()).catch(() => {}).then(() => persist(key, layout));
+    pending.set(key, request);
+    request.catch(() => onSaveError?.()).finally(() => { if (pending.get(key) === request) pending.delete(key); });
+  }
+  function loadLayout() {
+    const key = pid(), local = read()[key], remote = getSaved?.(key);
+    st = { ...DEFAULTS, ...((pending.has(key) ? local : remote || local) || {}) };
+    if (local && !remote && !pending.has(key)) saveLayout(key, st);
+    apply(); onChange(st);
+  }
+  const save = (patch, { custom = true } = {}) => {
+    st = { ...st, ...patch, ...(custom ? { preset: 'personalizado' } : {}) };
+    saveLayout(pid(), st); apply(); onChange(st);
+  };
 
   function apply() {
     const sh = shell(); if (!sh) return;
@@ -48,6 +65,20 @@ export function createWorkspace({ getProject, browser, terminal, onChange = () =
     sh.classList.toggle('ws-bd-center', browserOpen && cur.center);
     sh.classList.toggle('ws-peek-page', browserOpen && cur.center && peek === 'page');
     centerTabs(browserOpen && cur.center);
+    const bar = document.querySelector('#browser-dock .bd-tabs-bar');
+    let production = bar?.querySelector('.ws-production');
+    if (browserOpen && cur.center && st.center === 'browser' && bar) {
+      if (!production) {
+        production = document.createElement('span');
+        production.className = 'ws-production chip';
+        production.setAttribute('role', 'status');
+        bar.querySelector(':scope > .grow')?.before(production);
+      }
+      const items = getProduction?.() || [];
+      const label = items.length ? items[0].label + (items.length > 1 ? ' +' + (items.length - 1) : '') : 'Sem produção ativa';
+      if (production.textContent !== label) production.textContent = label;
+      production.title = items.map(item => item.label + ' — ' + item.name).join('\n');
+    } else production?.remove();
     sh.classList.toggle('main-narrow', cur.narrow);
     sh.classList.toggle('main-tight', cur.tight);
     sh.style.setProperty('--nico-r', cur.nico + 'px');
@@ -106,7 +137,7 @@ export function createWorkspace({ getProject, browser, terminal, onChange = () =
   return {
     get state() { return { ...st }; }, get fit() { return cur; },
     apply,
-    projectChanged() { st = { ...DEFAULTS, ...(read()[pid()] || {}) }; apply(); onChange(st); },
+    projectChanged: loadLayout,
     async preset(name) {
       const p = PRESETS[name]; if (!p) return;
       peek = 'browser'; save({ preset: name, nico: p.nico, focus: p.focus, center: p.center }, { custom: false });
@@ -120,6 +151,6 @@ export function createWorkspace({ getProject, browser, terminal, onChange = () =
     showPage() { peek = 'page'; apply(); },
     showPreview() { peek = 'browser'; apply(); },
     centerBrowser() { save({ center: 'browser' }); },
-    reset() { const all = read(); delete all[pid()]; write(all); st = { ...DEFAULTS }; apply(); onChange(st); },
+    reset() { st = { ...DEFAULTS }; saveLayout(pid(), st); apply(); onChange(st); },
   };
 }

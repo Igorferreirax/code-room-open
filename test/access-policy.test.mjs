@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { localOnlyReason, mobileActionAllowed, MOBILE_ACTIONS, deviceState } from '../server/access-policy.mjs';
 
 test('só no computador: terminal, abrir programas, voz global, rede, atualização e pareamento', () => {
-  for (const [m, p] of [['POST', '/api/term'], ['GET', '/api/term/123e4567-e89b-12d3-a456-426614174000/out'], ['POST', '/api/term/x/input'], ['POST', '/api/terminal'], ['POST', '/api/open'], ['POST', '/api/voice/native'], ['GET', '/api/voice/global'], ['POST', '/api/voice-hotkey'], ['POST', '/api/network'], ['POST', '/api/network/firewall'], ['POST', '/api/updates/install'], ['POST', '/api/updates/download'], ['POST', '/api/devices/pair-code']])
+  for (const [m, p] of [['POST', '/api/term'], ['GET', '/api/term/123e4567-e89b-12d3-a456-426614174000/out'], ['POST', '/api/term/x/input'], ['POST', '/api/terminal'], ['POST', '/api/open'], ['POST', '/api/voice/native'], ['GET', '/api/voice/global'], ['GET', '/api/browser/studio-selection'], ['POST', '/api/voice-hotkey'], ['POST', '/api/nico/open'], ['POST', '/api/network'], ['POST', '/api/network/firewall'], ['POST', '/api/updates/install'], ['POST', '/api/updates/download'], ['POST', '/api/devices/pair-code']])
     assert.ok(localOnlyReason(m, p), `${m} ${p} deveria ser só no computador`);
   for (const [m, p] of [['GET', '/api/state'], ['GET', '/api/network'], ['GET', '/api/updates'], ['POST', '/api/assistant/ask'], ['POST', '/api/voice/transcribe'], ['POST', '/api/approvals/x/decide']])
     assert.equal(localOnlyReason(m, p), '', `${m} ${p} não é só no computador`);

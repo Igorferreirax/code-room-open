@@ -20,7 +20,10 @@ export function orchestrationCardHtml(ctx) {
     </div>
     <div class="orch-bar">
       <label class="check small"><input type="checkbox" data-act="orch-careful" ${pol.careful ? 'checked' : ''}> <span><b>Modo cuidadoso:</b> ler antes de escrever e isolar edições em worktree sempre que possível</span></label>
-      <label class="check small"><input type="checkbox" data-act="orch-fallback" ${pol.autoFallback !== false ? 'checked' : ''}> <span><b>Auto-fallback de cota:</b> continuar em outra IA conectada se uma conta atingir o limite</span></label>
+      <label class="check small"><input type="checkbox" data-act="orch-fallback" ${pol.autoFallback === true ? 'checked' : ''}> <span><b>Auto-fallback de cota:</b> repetir consulta elegível em outra IA se uma conta atingir o limite</span></label>
+      <div class="btn-row" role="group" aria-label="Poupar cota"><span class="small muted">Poupar cota</span>
+        ${[['codex', 'Codex'], ['claude', 'Claude'], ['agy', 'Antigravity']].map(([id, name]) => `<label class="check small"><input type="checkbox" data-act="orch-conserve" value="${id}" ${pol.conserve?.includes(id) ? 'checked' : ''}> ${name}</label>`).join('')}
+      </div>
       <span class="small muted">Rota sugerida agora: planejar/revisar <b>${esc(hr.bestLead || '—')}</b> · executar <b>${esc(hr.bestExec || '—')}</b></span>
     </div>
     <details class="orch-details"><summary class="small"><b>Playbooks prontos por área</b> (${playbooks.length})</summary>

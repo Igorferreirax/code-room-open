@@ -52,9 +52,12 @@ const FOOTER_TIPS = [
 let footerTipTimer = null, footerTipIndex = 0;
 // A chave pode vir do endereço (#chave), da sessão ou do token deste aparelho (celular pareado). "#pair=CÓDIGO" é um pareamento, não uma chave.
 const hashVal = decodeURIComponent(location.hash.slice(1)), pairFromHash = hashVal.startsWith('pair=') ? hashVal.slice(5).toUpperCase() : '';
+const launchParams = new URLSearchParams(location.search);
+let nicoOnLaunch = launchParams.get('nico') === '1', nicoOpenUntil = 0;
+if (nicoOnLaunch) launchParams.delete('nico');
 const DEVICE_KEY = 'code-room-device', lsGet = k => { try { return localStorage.getItem(k) || ''; } catch { return ''; } };
 let key = (!pairFromHash && hashVal) || sessionStorage.getItem('code-room-key') || lsGet(DEVICE_KEY) || '';
-if (hashVal) history.replaceState(null, '', location.pathname + location.search); // não deixa chave nem código na barra de endereços
+if (hashVal || nicoOnLaunch) history.replaceState(null, '', location.pathname + (launchParams.size ? '?' + launchParams : '')); // não deixa chave nem código na barra de endereços
 if (location.hash) history.replaceState(null, '', location.pathname);
 const store = { get: (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } }, set: (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} } };
 
@@ -62,7 +65,7 @@ const ctx = {
   state: { recipes: [], recipeRuns: [], projects: [], agents: [], teams: [], runs: [], flows: [], plans: [], routines: [], limits: {}, connectors: [], runtime: {} },
   view: 'home', project: store.get('cr.project', ''), room: null, detail: null, execTab: 'resumo', skills: [], skillLibrary: null, audit: null, checks: null, modules: null, storage: null,
   projectContext: null, teamDraft: { id: null, name: 'Minha equipe', members: [] }, flows: {}, connection: 'connecting', maxStations: MAX_STATIONS,
-  prefs: { motion: 'auto', list: false, board: true, musicHidden: false, mediaOnlyReview: true, directExec: true, autoFallback: true, ...store.get('cr.prefs', {}) },
+  prefs: { motion: 'auto', list: false, board: true, musicHidden: false, mediaOnlyReview: true, ...store.get('cr.prefs', {}) },
   ui: { target: '', optsOpen: false, panel: null, panelId: null, whoOpen: false }, authed: false
 };
 const IDLE_MS = 10 * 60 * 1000, DONE_MS = 20 * 1000, FAIL_MS = 30 * 60 * 1000;
@@ -304,6 +307,13 @@ function handleSse(block) {
   const id = block.match(/^id: (\d+)/m)?.[1]; if (id) lastSeq = Math.max(lastSeq, Number(id));
   if (!/^event: change/m.test(block)) return;
   const data = JSON.parse(block.match(/^data: (.*)$/m)?.[1] || '{}');
+  if (data.type === 'nico_open') {
+    if (ctx.whoami !== 'device' && ['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname) && Date.now() - Date.parse(data.at) < 5000) {
+      if (!document.hidden && document.hasFocus()) openNicoChat();
+      else nicoOpenUntil = Date.parse(data.at) + 5000;
+    }
+    return;
+  }
   if (data.type === 'voice_hotkey') { if (ctx.whoami === 'device') return; if (!ctx.ui.asstOpen) setChatOpen(true); setTimeout(() => actions.mic(), 60); return; }
   if (data.type === 'terminal_opened') { void termDock?.sync({ reveal: true }); return; }
   if (data.type === 'voice_global') { const gvo = nicoFlow?.globalVoice; if (data.action === 'start') gvo?.start(data.voiceId); else if (data.action === 'stop') gvo?.stop(data.voiceId); else gvo?.cancel(); return; }
@@ -351,7 +361,7 @@ function render() {
     return;
   }
   const agentDetails = ctx.view === 'agents' ? new Set([...$('view').querySelectorAll('.agent-card-details[open]')].map(el => el.dataset.agentDetails)) : null;
-  $('topbar').innerHTML = V.topbarHtml(ctx); const pb = V.pendingBadges(ctx); $('rail').innerHTML = V.railHtml(ctx.view, pb, ctx.ui.lastBySection || {}); $('sec-tabs').innerHTML = V.sectionTabsHtml(ctx.view, pb); document.title = (pb.room ? `(${pb.room}) ` : '') + 'Code Room';
+  $('topbar').innerHTML = V.topbarHtml(ctx); const pb = V.pendingBadges(ctx); $('rail').innerHTML = V.railHtml(ctx.view, pb, ctx.ui.lastBySection || {}); $('sec-tabs').innerHTML = V.sectionTabsHtml(ctx.view, pb); document.title = (pb.room ? `(${pb.room}) ` : '') + `Code Room · ${location.port || (location.protocol === 'https:' ? 443 : 80)}`;
   $('view').setAttribute('aria-label', TITLES[ctx.view]);
   $('view').innerHTML = VIEWS[ctx.view](ctx);
   if (agentDetails?.size) for (const el of $('view').querySelectorAll('.agent-card-details')) el.open = agentDetails.has(el.dataset.agentDetails);
@@ -377,8 +387,13 @@ function render() {
   tickClocks();
   if (selectedAgent) { const a = ctx.state.agents.find(x => x.id === selectedAgent); if (a) $('drawer').innerHTML = V.drawer(ctx, a); }
   $('onb-root').innerHTML = O.onboardingHtml(ctx); O.applyTourHighlight(document, ctx);
-  $('update-bar').innerHTML = U.updateBarHtml(ctx) + noticesBarHtml(ctx); if (ctx.ui.updOpen) $('update-body').innerHTML = U.updateDialogHtml(ctx);
-  applyPrefs(); renderAsst(); renderMinis(); renderBubble(); nicoFlow?.render(); browserMgr?.render();
+  const updateMarkup = U.updateBarHtml(ctx) + noticesBarHtml(ctx);
+  if (ctx.ui.updateMarkup !== updateMarkup) {
+    $('update-bar').innerHTML = updateMarkup;
+    ctx.ui.updateMarkup = updateMarkup;
+  }
+  if (ctx.ui.updOpen) $('update-body').innerHTML = U.updateDialogHtml(ctx);
+  applyPrefs(); renderAsst(); renderMinis(); renderBubble(); nicoFlow?.render(); browserMgr?.render(); ws?.apply();
 }
 function drawOffice() {
   const model = a => { const s = ctx.agentStatus(a); return { agent: a, status: s.status === 'queued' ? 'waiting' : s.status, label: `${a.name}, ${a.role}. ${s.label}${s.task ? '. Tarefa: ' + s.task.prompt.slice(0, 60) : ''}` }; };
@@ -483,6 +498,12 @@ function checkDesktopNotify() {
 // ---------- Chat único (estilo mensageiro): janela flutuante com o Assistente e as missões diretas; balão quando minimizado ----------
 let asstTimer = null;
 if (ctx.ui.asstOpen === undefined) ctx.ui.asstOpen = store.get('cr.chat', {}).open ?? false;
+function openNicoChat() {
+  nicoOnLaunch = false; nicoOpenUntil = 0;
+  ctx.ui.target = 'assistant';
+  ctx.ui.chatAll = false;
+  setChatOpen(true);
+}
 function setChatOpen(v) {
   if (ctx.whoami === 'device') {
     ctx.ui.asstOpen = !!v;
@@ -600,7 +621,7 @@ async function attachChatImage(file) {
   const data = await new Promise((resolve, reject) => { const reader = new FileReader(); reader.onload = () => resolve(reader.result); reader.onerror = () => reject(new Error('Não consegui ler o print.')); reader.readAsDataURL(file); });
   ctx.ui.asstImage = { name: file.name || 'print', data }; showChatImage(); notify('Print pronto. Escreva o que quer analisar e envie.');
 }
-async function askAssistant(text, { includeContext = true, extraDir = null, image = ctx.ui.asstImage?.data || null, folderDecided = false, readOnly = false, onSending = null } = {}) {
+async function askAssistant(text, { includeContext = true, extraDir = null, image = ctx.ui.asstImage?.data || null, folderDecided = false, readOnly = false, projectRead = false, onSending = null } = {}) {
   const device = ctx.whoami === 'device';
   if (!text.trim() && !image) return false;
   if ((ctx.ui.outbox || []).some(o => o.state === 'sending')) return false;
@@ -639,7 +660,7 @@ async function askAssistant(text, { includeContext = true, extraDir = null, imag
   }
   if (extraDir && !readOnly && ctx.asst?.autonomy !== 'pilot' && !await asstCall('autonomy', { mode: 'pilot' })) return false;
   ctx.ui.asstSendError = null;
-  const body = { text, ...(extraDir ? { extraDir, ...(readOnly ? { readOnly: true } : {}) } : {}), ...(image ? { image } : {}), ...(includeContext ? { projectId: ctx.project || undefined, screen: (() => { try { return screenContext(ctx, TITLES); } catch { return undefined; } })() } : {}) };
+  const body = { text, ...(extraDir ? { extraDir } : {}), ...(readOnly ? { readOnly: true, ...(projectRead ? { projectRead: true } : {}) } : {}), ...(image ? { image } : {}), ...(includeContext ? { projectId: ctx.project || undefined, screen: (() => { try { return screenContext(ctx, TITLES); } catch { return undefined; } })() } : {}) };
   const out = { id: 'o' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), text, body, state: 'sending', t0: performance.now() };
   ctx.ui.outbox = [...(ctx.ui.outbox || []), out]; renderAsst(); onSending?.();
   return sendOut(out, local);
@@ -775,6 +796,28 @@ function startWorkspace() {
   if (ws) return;
   ws = createWorkspace({
     getProject: () => ctx.project,
+    getSaved: id => ctx.state.workspace?.[id],
+    persist: async (id, layout) => {
+      const saved = await api('workspace', { projectId: id === 'geral' ? '' : id, layout });
+      (ctx.state.workspace ||= {})[id] = saved;
+    },
+    onSaveError: () => notify('Não foi possível sincronizar o espaço. O layout ficou salvo neste navegador.', true),
+    getProduction: () => {
+      const runs = ctx.state.runs.filter(t => t.project?.id === ctx.project && t.status === 'running');
+      const video = [];
+      for (const b of ctx.state.batches || []) if (b.projectId === ctx.project && b.status === 'em_producao') {
+        for (const e of b.episodes || []) if (e.status === 'em_andamento' && ['previa', 'final'].includes(e.stage) && e.render) {
+          video.push({ label: e.render.last === 'na fila do render' ? 'Na fila do render' : e.stage === 'previa' ? 'Renderizando prévia' : 'Renderizando final', name: e.title || e.folder || b.name });
+        }
+      }
+      for (const t of runs) {
+        const agent = ctx.state.agents.find(a => a.id === t.agent?.id);
+        const caps = agent?.capabilities || [];
+        if (caps.includes('video.render')) video.push({ label: 'Render em andamento', name: t.prompt });
+        else if (caps.includes('video.edit') || t.project?.area === 'Vídeo') video.push({ label: 'Produção em andamento', name: t.prompt });
+      }
+      return video;
+    },
     browser: async on => { if (!!browserMgr?.isOpen() !== on) browserMgr?.toggleDock(on); },
     terminal: async on => { if (!!termDock?.isOpen() !== on) termDock?.toggle(); },
     onChange: () => { ctx.ui.wsState = ws?.state; },
@@ -782,7 +825,7 @@ function startWorkspace() {
   });
   document.addEventListener('ws:open-nico', () => { if (!ctx.ui.asstOpen) setChatOpen(true); });
   window.crWorkspace = ws;   // usado pelos roteiros de interface
-  ctx.ui.wsState = ws.state; requestAnimationFrame(() => ws.apply());
+  ws.projectChanged();
 }
 // "Prepare meu espaço de vídeo" / "de código" / "salve este layout": o Nico aplica na hora, sem gastar a IA.
 function workspaceCommand(text) {
@@ -817,7 +860,7 @@ async function go(view) {
   if (view === 'deliveries' && !ctx.obsidian) loadObsidian();
   if (view === 'deliveries' && ctx.project && ctx.gitInfo?.projectId !== ctx.project) loadGit(ctx.project, false);
   if (view === 'connections' || view === 'agents') { loadChecks(true); loadModules(); }
-  if (view === 'settings') loadStorage();
+  if (view === 'settings') { loadStorage(); loadOrchestration(); }
   if (view === 'usage') loadLimits();
   if (view === 'connections' || view === 'routines') loadPublish();
   if (view === 'deliveries') { const first = W.deliveryList(ctx)[0]; if (first) selectDelivery(first.key, true); }
@@ -941,6 +984,9 @@ function mentionAgent(id) {
 function openDrawer(id) { closeAgentMenu(); lastFocus = document.activeElement; selectedAgent = id; const a = ctx.state.agents.find(x => x.id === id); if (!a) return; const d = $('drawer'); d.innerHTML = V.drawer(ctx, a); d.hidden = false; d.querySelector('button')?.focus(); }
 function closeDrawer() { const was = selectedAgent; selectedAgent = null; $('drawer').hidden = true; if (was && lastFocus?.isConnected) lastFocus.focus(); else if (was) document.querySelector(`[data-agent="${was}"]`)?.focus(); }
 const lines = v => String(v || '').split('\n').map(s => s.trim()).filter(Boolean);
+async function loadOrchestration() {
+  try { ctx.orchestration = await api('orchestration'); render(); } catch {}
+}
 const concPost = async patch => { const c = ctx.state.runtime.concurrency || { global: 1, provider: {}, video: 1 }; await api('settings/concurrency', { global: c.global, provider: { ...c.provider, codex: c.provider?.codex ?? 1, claude: c.provider?.claude ?? 1, agy: c.provider?.agy ?? 1 }, video: c.video, ...patch }); };
 const limitsPost = async patch => { const l = ctx.state.limits || {}; await api('settings/limits', { timeoutMin: Math.round((l.timeoutMs || 1200000) / 60000), budgetUsd: l.budgetUsd ?? null, budgetEnabled: !!l.budgetEnabled, ...patch }); };
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
@@ -1126,7 +1172,7 @@ const actions = {
     render();
     if ($('home-mission')) $('home-mission').value = nextPrompt;
   },
-  'project-team-suggest': async id => { const p = ctx.state.projects.find(x => x.id === id); if (!p) throw new Error('Projeto não encontrado.'); if (ctx.project !== p.id) setProject(p.id); ctx.ui.target = 'assistant'; ctx.ui.chatAll = false; await go('room'); setChatOpen(true); await askAssistant(`Monte uma equipe para o projeto “${p.name}”, que está em foco. Antes de propor, conheça o projeto em somente leitura: leia o README (se houver), o arquivo de dependências (package.json, requirements.txt ou equivalente) e a estrutura de pastas. Não abra arquivos de segredo (.env, chaves) e não altere nada. Diga em poucas linhas o que o projeto é e em que estado está. Se o material não bastar, faça até 3 perguntas objetivas antes de propor. Com base suficiente, proponha uma equipe pequena (2 a 5 agentes), reaproveitando agentes existentes e os especialistas da Biblioteca quando fizer sentido, e escolha a IA e o modelo de cada um conforme o guia de IAs instaladas (modelo mais forte para orquestrar e revisar). Proponha as ações criar_agente necessárias (somente leitura por padrão; edição só para quem precisa) e criar_equipe com o campo “projeto” igual ao nome exato “${p.name}”. Não inicie tarefas; aguarde minha aprovação de cada ação.`); },
+  'project-team-suggest': async id => { const p = ctx.state.projects.find(x => x.id === id); if (!p || p.area === 'Financeiro') throw new Error('A sugestão de equipe está disponível para projetos fora do Financeiro.'); if (ctx.project !== p.id) setProject(p.id); ctx.ui.target = 'assistant'; ctx.ui.chatAll = false; await go('room'); setChatOpen(true); await askAssistant(`Monte uma equipe para o projeto “${p.name}”, que está em foco. Antes de propor, conheça o projeto em somente leitura: leia o README (se houver), o arquivo de dependências (package.json, requirements.txt ou equivalente) e a estrutura de pastas. Não abra arquivos de segredo (.env, chaves) e não altere nada. Diga em poucas linhas o que o projeto é e em que estado está. Se o material não bastar, faça até 3 perguntas objetivas antes de propor. Com base suficiente, proponha a menor equipe que cubra o trabalho (um especialista para escopo simples; adicione papéis para entregas distintas). Reaproveite agentes existentes e a Biblioteca. Mostre quem entrega o quê, os escopos, as dependências e os critérios de aceite. Escolha IA e modelo pela capacidade, pela cota atual e pela política de orquestração; reserve os modelos fortes para decisões difíceis e revisão independente. Proponha as ações criar_agente necessárias (somente leitura por padrão; edição só para quem precisa) e criar_equipe com o campo “projeto” igual ao nome exato “${p.name}”. Não inicie tarefas; aguarde minha aprovação de cada ação.`, { readOnly: true, projectRead: true, folderDecided: true, image: null }); },
   'pick-project': id => { setProject(id); go('room'); }, 'proj-filter': id => { ctx.ui.projFilter = id; render(); },
   'open-folder': async id => { await api(`projects/${id}/open`, {}); notify('Pasta aberta no Explorer.'); },
   'proj-context': async id => { ctx.ui.panel = 'context'; ctx.ui.panelId = id; ctx.projectContext = null; render(); await loadContext(id); },
@@ -1218,7 +1264,7 @@ const actions = {
     if (id === 'pref-keepawake') { try { ctx.power = await api('power', { keepAwake: !ctx.power?.keepAwake }); } catch (e) { notify(e.message, true); } render(); return; }
     if (id === 'pref-autosup') { p.autoSupervisor = !p.autoSupervisor; savePrefs(); }
     else if (id === 'pref-mediaonly') { p.mediaOnlyReview = p.mediaOnlyReview === false; savePrefs(); notify(p.mediaOnlyReview ? 'Aprovação enxuta ligada: só mídia (imagens e vídeos), lotes e redes pedem aprovação.' : 'Todas as entregas concluídas voltaram a pedir aprovação.'); }
-    else if (id === 'pref-directexec') { p.directExec = p.directExec === false; savePrefs(); api('orchestration/policy', { directExec: p.directExec }).catch(() => {}); notify(p.directExec ? 'Execução sem travas ligada: planos validados e pedidos entre agentes rodam direto.' : 'Planos do Supervisor voltaram a esperar aceite manual.'); }
+    else if (id === 'pref-directexec') { const directExec = (ctx.orchestration?.policy || ctx.state.orchestrationPolicy)?.directExec === false; ctx.orchestration = await api('orchestration/policy', { directExec }); notify(directExec ? 'Execução sem travas ligada: planos validados e pedidos entre agentes rodam direto.' : 'Planos do Supervisor voltaram a esperar aceite manual.'); }
     else if (id === 'pref-anim') { p.anim = p.anim === false; savePrefs(); }
     else if (id === 'pref-reduce') { p.reduce = !p.reduce; savePrefs(); }
     else if (id === 'pref-pausehidden') { p.musicHidden = !p.musicHidden; savePrefs(); }
@@ -1530,7 +1576,12 @@ Diga a causa em uma ou duas frases. Se a causa tiver correção dentro do Code R
   theme: id => { ctx.prefs.theme = id; savePrefs(); render(); }, 'save-prefs': () => { const n = $('workspace-name'); if (n) ctx.prefs.displayName = n.value.trim().slice(0, 40); savePrefs(); render(); notify('Preferências salvas neste navegador.'); },
   'settings-tab': id => { ctx.ui.settingsTab = id; if (id === 'historico') loadAudit(); if (id === 'armazenamento') loadStorage(); if (id === 'acesso') loadRemote(); if (id === 'atualizacoes') loadUpdates(); render(); },
   'pair-submit': async () => { const code = ($('pair-code')?.value || '').trim(); if (!code) { ctx.ui.loginError = 'Digite o código de pareamento.'; renderLogin(); return; } try { await pairWith(code); } catch (e) { ctx.ui.loginError = e.message; renderLogin(); } },
-  'refresh-limits': async () => { notify('Lendo os limites do Claude (uma chamada mínima)…'); try { ctx.limits = await api('usage/refresh', {}); notify('Leitura atualizada.'); } catch (e) { notify(e.message, true); } render(); },
+  'refresh-limits': async provider => {
+    notify(provider === 'agy' ? 'Lendo os limites do Antigravity…' : 'Lendo os limites do Claude (uma chamada mínima)…');
+    try { ctx.limits = await api('usage/refresh', { provider }); await loadOrchestration(); notify('Leitura atualizada.'); }
+    catch (e) { notify(e.message, true); }
+    render();
+  },
   'net-diagnose': async () => { ctx.netDiag = 'busy'; render(); try { ctx.netDiag = (await api('network/diagnose')).checks; } catch (e) { ctx.netDiag = null; notify(e.message, true); } render(); },
   'net-firewall': async () => { if (!confirm('Criar uma regra no Firewall do Windows só para o Code Room (esta porta, e só para a rede local e o Tailscale)? O Windows vai pedir a sua permissão.')) return; try { await api('network/firewall', {}); notify('Firewall liberado para o Code Room. Se o celular ainda não abrir, rode o diagnóstico.'); } catch (e) { notify(e.message, true); } },
   'mcp-activate': async () => { try { ctx.mcp = await api('mcp/activate', {}); ctx.devices = await api('devices'); notify('MCP ativado. Copie o comando abaixo.'); } catch (e) { notify(e.message, true); } render(); },
@@ -1599,8 +1650,13 @@ document.addEventListener('change', async e => {
     else if (t.id === 'pref-font') { ctx.prefs.font = t.value; savePrefs(); render(); }
     else if (t.id === 'target') { ctx.sim = null; ctx.ui.target = t.value; renderAsst(); const ms = $('mission'); if (ms) ms.placeholder = t.value === 'assistant' ? 'Conte o que você quer fazer…' : 'Digite a missão…  /skill  @agente'; $('send').disabled = !(t.value === 'assistant' || (ctx.project && ctx.state.agents.length)); }
     else if (t.dataset?.field && t.dataset.i != null) { ctx.teamDraft.members[Number(t.dataset.i)][t.dataset.field] = t.value; render(); }
+    else if (t.dataset?.act === 'orch-conserve') {
+      const conserve = new Set(ctx.orchestration?.policy?.conserve || []);
+      if (t.checked) conserve.add(t.value); else conserve.delete(t.value);
+      ctx.orchestration = await api('orchestration/policy', { conserve: [...conserve] }); render();
+    }
     else if (t.dataset?.act === 'orch-careful') { ctx.orchestration = await api('orchestration/policy', { careful: t.checked }); render(); notify(t.checked ? 'Modo cuidadoso ligado: leitura antes de editar e worktree isolado quando disponível.' : 'Modo cuidadoso desligado.'); }
-    else if (t.dataset?.act === 'orch-fallback') { ctx.prefs.autoFallback = t.checked; savePrefs(); ctx.orchestration = await api('orchestration/policy', { autoFallback: t.checked }); render(); notify(t.checked ? 'Auto-fallback ligado: se uma IA atingir a cota, a tarefa segue em outra IA conectada.' : 'Auto-fallback de cota desligado.'); }
+    else if (t.dataset?.act === 'orch-fallback') { ctx.orchestration = await api('orchestration/policy', { autoFallback: t.checked }); render(); notify(t.checked ? 'Troca de IA ligada para consultas elegíveis que atingirem a cota.' : 'Auto-fallback de cota desligado.'); }
     else if (t.dataset?.act === 'skill-agent') {
       const a = ctx.state.agents.find(x => x.id === t.dataset.agent); const ids = new Set(a.skillIds); if (t.checked) ids.add(t.dataset.id); else ids.delete(t.dataset.id);
       if (ids.size > 8) { t.checked = false; throw new Error('Máximo de 8 skills por agente.'); }
@@ -1693,7 +1749,7 @@ document.addEventListener('submit', async e => {
         if (target === 's') throw new Error('Para usar o Supervisor, selecione o projeto desejado no topo antes de enviar.');
       }
       $('send').disabled = true;
-      if (target === 's') { const autoAccept = ctx.prefs.directExec !== false; await api('plans', { projectId: projId, supervisorId: ctx.supervisorAgent().id, request: text, requestId, autoAccept }); notify(autoAccept ? 'O Supervisor está planejando e já vai iniciar a execução.' : 'O supervisor está planejando. Revise e aceite o plano na Sala.'); await go('room'); }
+      if (target === 's') { const autoAccept = (ctx.orchestration?.policy || ctx.state.orchestrationPolicy)?.directExec !== false; await api('plans', { projectId: projId, supervisorId: ctx.supervisorAgent().id, request: text, requestId, autoAccept }); notify(autoAccept ? 'O Supervisor está planejando e já vai iniciar a execução.' : 'O supervisor está planejando. Revise e aceite o plano na Sala.'); await go('room'); }
       else if (target.startsWith('t:')) { const fl = await api('flows', { projectId: projId, teamId: target.slice(2), requestId, objective: text, criteria, maxReviewRounds: ctx.prefs.rounds || 1 }); rememberSent(target, text, { flowId: fl.id }); notify('Fluxo iniciado. O andamento aparece no chat.'); }
       else { if (px.project) notify(`Missão enviada ao projeto “${px.project.name}”.`); const t = await api('tasks', { projectId: projId, agentId: target.slice(2), requestId, objective: text, criteria, skillIds, extraDir: extraDir || undefined, isolate: $('isolate')?.checked === true, model: $('ov-model')?.value.trim() || undefined, effort: $('ov-effort')?.value || undefined }); ctx.ui.asstExtraDir = null; $('mission').value = ''; rememberSent(target, text, { taskId: t.id }); await refresh(); return openTask(t.id); }
       $('mission').value = ''; ctx.ui.optsOpen = false; await refresh();
@@ -1809,6 +1865,7 @@ for (const [id, d] of [['retry-cancel', 'confirm-dialog'], ['flowtest-cancel', '
 // ---------- Ciclo de vida ----------
 document.addEventListener('visibilitychange', () => {
   applyPrefs();
+  openNicoOnFocus();
 });
 // Presença da tela para o Nico de mesa (bandeja): visível e com foco, visível atrás de outro programa, ou escondida
 // (minimizada ou aba em segundo plano). Pelo título da janela ele não distinguia uma aba do Chrome em segundo plano.
@@ -1822,7 +1879,11 @@ function sendPresence(force = false) {
 for (const ev of ['visibilitychange', 'focus', 'blur', 'pagehide']) window.addEventListener(ev, () => sendPresence(), true);
 document.addEventListener('visibilitychange', () => sendPresence());
 setInterval(() => sendPresence(true), 10000);
+function openNicoOnFocus() {
+  if (nicoOpenUntil > Date.now() && ctx.authed && ctx.whoami !== 'device' && !document.hidden && document.hasFocus()) openNicoChat();
+}
 window.addEventListener('focus', () => {
+  openNicoOnFocus();
   const id = ctx.ui.toolSel;
   if (ctx.authed && ctx.view === 'connections' && ctx.ui.connectorLogin?.[id] === 'waiting') void actions['connector-check'](id);
 });
@@ -1927,8 +1988,8 @@ async function start() {
     if (!device) { loadSkills(); loadChecks(); }
     applyPrefs(); render();
     if (!device) {
-      loadAsst(); maybeStartOnboarding(); loadUpdates();
-      api('orchestration/policy', { directExec: ctx.prefs.directExec !== false, autoFallback: ctx.prefs.autoFallback !== false }).catch(() => {});
+      if (nicoOnLaunch) openNicoChat(); else loadAsst();
+      maybeStartOnboarding(); loadUpdates();
       if (!termDock) { termDock = createTermDock({ api, getKey: () => key, getCtx: () => ctx, notify }); void termDock.sync(); startWorkspace(); startPalette(); }
     }
     tabBus?.postMessage({ kind: 'ping', tabId });

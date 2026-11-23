@@ -5,7 +5,7 @@ export const PLAN_LIMITS = { steps: 6, text: 4000, criteria: 8 };
 // Campos que um plano nunca pode trazer: permissões, comandos e ambiente pertencem ao backend e ao perfil do agente.
 const FORBIDDEN = ['mode', 'permissions', 'sandbox', 'env', 'command', 'cmd', 'args', 'cwd', 'path', 'provider', 'model', 'status', 'limits', 'skills', 'skillIds'];
 
-export function planPrompt({ request, agents, project }) {
+export function planPrompt({ request, agents, project, routing = '' }) {
   const roster = agents.map(a => ({ id: a.id, nome: a.name, ambiente: a.room, papel: a.role, provedor: a.provider, permissao: a.mode === 'write' ? 'edita arquivos' : 'somente leitura', capacidades: a.capabilities || [] }));
   return `Você é o supervisor do Code Room. Decida como executar o pedido do usuário no projeto "${project.name}" e responda SOMENTE com um objeto JSON (sem texto antes ou depois, sem Markdown).
 
@@ -14,12 +14,14 @@ ${request}
 
 Agentes disponíveis (use apenas estes ids):
 ${JSON.stringify(roster, null, 1)}
+${routing}
 
 Formato obrigatório:
 {"mode":"direct"|"plan","rationale":"por que","steps":[{"id":"s1","title":"curto","agentId":"<id da lista>","objective":"o que entregar","criteria":["critério verificável"],"dependsOn":["s1"],"requires":["capacidade"]}]}
 
 Regras:
 - "direct" = pedido simples, exatamente 1 passo. "plan" = 2 a ${PLAN_LIMITS.steps} passos com dependências reais.
+- Prefira o menor número de etapas que entrega o pedido. Agrupe mudanças no mesmo conjunto de arquivos; separe leituras independentes. Compare a cota entre agentes igualmente aptos.
 - Escolha o agente pela capacidade e pelo papel. Não invente agentes, capacidades, ferramentas nem permissões: o sistema rejeita o plano inteiro.
 - Quem edita arquivos é decidido pelo perfil do agente; não peça permissões.
 - Passo de revisão deve depender do passo que produz a entrega e citar os critérios.
@@ -60,10 +62,13 @@ export function validatePlan(plan, { agents, project, available = () => true }) 
     else if (ids.has(s.id)) errors.push(`${label}: id duplicado.`); else ids.add(s.id);
     if (typeof s.objective !== 'string' || !s.objective.trim() || s.objective.length > PLAN_LIMITS.text) errors.push(`${label}: objetivo ausente ou longo demais.`);
     if (s.criteria != null && (!Array.isArray(s.criteria) || s.criteria.length > PLAN_LIMITS.criteria || s.criteria.some(c => typeof c !== 'string' || c.length > 500))) errors.push(`${label}: critérios inválidos.`);
+    if (s.dependsOn != null && (!Array.isArray(s.dependsOn) || s.dependsOn.some(d => typeof d !== 'string'))) errors.push(`${label}: dependências inválidas.`);
+    const validRequires = s.requires == null || (Array.isArray(s.requires) && s.requires.every(r => typeof r === 'string'));
+    if (!validRequires) errors.push(`${label}: capacidades inválidas.`);
     const agent = byId.get(s.agentId);
     if (!agent) { errors.push(`${label}: agente inexistente (${String(s.agentId).slice(0, 40)}).`); continue; }
     if (!mayShare(project.area || 'Geral', agent.room)) errors.push(`${label}: o projeto é financeiro e o agente não é do ambiente financeiro.`);
-    for (const need of s.requires || []) {
+    for (const need of (validRequires ? s.requires || [] : [])) {
       if (!KNOWN_CAPABILITIES.includes(need)) errors.push(`${label}: capacidade inexistente (${String(need).slice(0, 40)}).`);
       else if (!(agent.capabilities || []).includes(need)) errors.push(`${label}: o agente ${agent.name} não declara a capacidade ${need}.`);
       else if (!available(need)) errors.push(`${label}: a capacidade ${need} não foi validada neste computador.`);
@@ -72,9 +77,9 @@ export function validatePlan(plan, { agents, project, available = () => true }) 
   // Dependências existentes e sem ciclo (busca em profundidade).
   const deps = new Map(steps.filter(s => s && typeof s.id === 'string').map(s => [s.id, Array.isArray(s.dependsOn) ? s.dependsOn : []]));
   for (const [id, list] of deps) for (const d of list) if (!deps.has(d)) errors.push(`Passo ${id}: depende de passo inexistente (${String(d).slice(0, 20)}).`); else if (d === id) errors.push(`Passo ${id}: depende de si mesmo.`);
-  const state = new Map();
-  const visit = id => { if (state.get(id) === 2) return false; if (state.get(id) === 1) return true; state.set(id, 1); for (const d of deps.get(id) || []) if (deps.has(d) && visit(d)) return true; state.set(id, 2); return false; };
+  const state = new Map(), order = [];
+  const visit = id => { if (state.get(id) === 2) return false; if (state.get(id) === 1) return true; state.set(id, 1); for (const d of deps.get(id) || []) if (deps.has(d) && visit(d)) return true; state.set(id, 2); order.push(id); return false; };
   for (const id of deps.keys()) if (visit(id)) { errors.push('As dependências formam um ciclo.'); break; }
   if (errors.length) return { ok: false, errors };
-  return { ok: true, errors: [], plan: { mode: plan.mode, rationale: String(plan.rationale || '').slice(0, 1000), steps: steps.map(s => ({ id: s.id, title: String(s.title || s.id).slice(0, 100), agentId: s.agentId, objective: s.objective.trim(), criteria: (s.criteria || []).map(c => c.trim()), dependsOn: [...new Set(s.dependsOn || [])], requires: s.requires || [] })) } };
+  return { ok: true, errors: [], plan: { mode: plan.mode, rationale: String(plan.rationale || '').slice(0, 1000), steps: order.map(id => steps.find(s => s.id === id)).map(s => ({ id: s.id, title: String(s.title || s.id).slice(0, 100), agentId: s.agentId, objective: s.objective.trim(), criteria: (s.criteria || []).map(c => c.trim()), dependsOn: [...new Set(s.dependsOn || [])], requires: s.requires || [] })) } };
 }

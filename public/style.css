@@ -1046,6 +1046,11 @@ html[data-motion=on] .nf-card.listening .nf-wave i{animation:nf-idle-wave 1.1s e
 .bd-url{flex:1 1 160px;min-width:0;padding:.42em .7em;font-size:.84rem;font-family:ui-monospace,Consolas,monospace}
 .bd-vp button{padding:5px 8px;font-size:.78rem;white-space:nowrap}
 .bd-auto{cursor:pointer;white-space:nowrap}.bd-auto.on{border-color:var(--ok);color:var(--ok);background:rgba(45,212,160,.1)}
+.bd-ssh{display:flex;flex-wrap:wrap;align-items:end;gap:8px;padding-top:8px}
+.bd-ssh label{display:grid;gap:4px;font-size:.8rem}
+.bd-ssh input[type=number]{width:8rem}
+.bd-ssh p,.bd-ssh input[readonly]{flex:1 0 100%}
+.ws-production{max-width:12rem;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bd-tweak-btn.on{border-color:var(--accent-h);background:var(--accent-soft)}
 .bd-tweak{display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:7px 10px;background:var(--bg2);border-bottom:1px solid var(--line);min-width:0}
 .bd-review-fields{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;width:100%}

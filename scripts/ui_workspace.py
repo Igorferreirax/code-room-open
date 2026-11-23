@@ -4,11 +4,11 @@ divisória arrastável com a largura salva por projeto (volta igual depois de re
 Modo Foco recolhe Atividade/Missão/Supervisor; o terminal não passa por baixo do Nico; e a prévia de um servidor
 local roda numa origem própria, em sandbox, sem acesso à sessão do painel nem à API.
 Uso: python scripts/ui_workspace.py"""
-import json, os, sys, tempfile, threading, time
+import json, os, re, sys, tempfile, threading, time
 from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
 from functools import partial
 sys.stdout.reconfigure(encoding='utf-8')
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import expect, sync_playwright
 from _servico import Servico, porta_livre
 
 fails, passes = [], 0
@@ -22,9 +22,32 @@ def check(name, ok, extra=''):
 site = tempfile.mkdtemp(prefix='cr-ws-site-')
 open(os.path.join(site, 'index.html'), 'w', encoding='utf-8').write('<!doctype html><title>Meu site</title><h1>Prévia do meu site</h1><button id="b">Botão do site</button>')
 class Quiet(SimpleHTTPRequestHandler):
+    project = None
     def log_message(self, *a): pass
+    def do_GET(self):
+        if self.path == '/api/projects':
+            value = {'projects': [{'id': 'site-a', 'dir': self.project}]}
+        elif self.path == '/api/projects/site-a/selection':
+            value = {'selection': {'schemaVersion': 1, 'projectId': 'site-a', 'compositionPath': 'cenas/abertura.html',
+                                   'currentTime': 8.125, 'target': {'hfId': 'titulo'}}}
+        else:
+            return super().do_GET()
+        data = json.dumps(value).encode()
+        self.send_response(200)
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Content-Length', str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
 dev = ThreadingHTTPServer(('127.0.0.1', 0), partial(Quiet, directory=site)); dev_port = dev.server_address[1]
 threading.Thread(target=dev.serve_forever, daemon=True).start()
+
+def wait_until(condition, description, timeout=10):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if condition():
+            return
+        time.sleep(0.05)
+    raise AssertionError(description)
 
 def rect(pg, sel): return pg.evaluate(f"(() => {{ const e = document.querySelector({json.dumps(sel)}); if (!e || e.hidden) return null; const r = e.getBoundingClientRect(); return {{ x: r.x, y: r.y, w: r.width, h: r.height, r: r.right, b: r.bottom }} }})()")
 def overlap(a, b): return a and b and not (a['r'] <= b['x'] + 1 or b['r'] <= a['x'] + 1 or a['b'] <= b['y'] + 1 or b['b'] <= a['y'] + 1)
@@ -34,6 +57,7 @@ def inview(pg, sel, W, H):
 W, H = 1357, 760
 with Servico(falsos=['codex.exe'], env_extra={'CODE_ROOM_PREVIEW_PORT': str(porta_livre())}) as servico:
     api = servico.api
+    Quiet.project = servico.proj
     pa = api('projects', {'name': 'Site A', 'path': servico.proj.replace(chr(92), '/'), 'area': 'Programação'})
     pb_dir = tempfile.mkdtemp(prefix='cr-ws-b-'); pb = api('projects', {'name': 'Vídeo B', 'path': pb_dir.replace(chr(92), '/'), 'area': 'Programação'})
     with sync_playwright() as pw:
@@ -42,11 +66,12 @@ with Servico(falsos=['codex.exe'], env_extra={'CODE_ROOM_PREVIEW_PORT': str(port
         ctx.add_init_script("try { localStorage.setItem('cr.onb', JSON.stringify({setupDone:true,tourDone:true,helloSeen:true})); localStorage.setItem('cr.project', %s); } catch (e) {}" % json.dumps(pa['id']))
         pg = ctx.new_page(); errs = []
         pg.on('pageerror', lambda e: errs.append(str(e))); pg.on('console', lambda m: errs.append(m.text) if m.type == 'error' and 'status of 4' not in m.text and 'CORS policy' not in m.text and 'ERR_FAILED' not in m.text else None)   # o bloqueio da prévia tentando a API é o esperado
-        pg.goto(f'{servico.base}/#{servico.key}'); pg.wait_for_selector('.top-right', timeout=15000); pg.wait_for_timeout(1500)
-        pg.evaluate("crGo('room')"); pg.wait_for_timeout(600)
+        pg.goto(f'{servico.base}/#{servico.key}'); pg.wait_for_selector('.top-right', timeout=15000)
+        pg.evaluate("crGo('room')")
 
         # 1) Navegador + Nico abertos, padrão: o Nico encaixa ao lado (não cobre a prévia)
-        pg.click('[data-act=browser-toggle]'); pg.wait_for_selector('#browser-dock:not([hidden])'); pg.click('[data-act=asst-toggle]'); pg.wait_for_selector('#chat:not([hidden])'); pg.wait_for_timeout(700)
+        pg.click('[data-act=browser-toggle]'); pg.wait_for_selector('#browser-dock:not([hidden])'); pg.click('[data-act=asst-toggle]'); pg.wait_for_selector('#chat:not([hidden])'); pg.wait_for_selector('#shell.ws-nico-dock.main-narrow')
+        wait_until(lambda: not overlap(rect(pg, '#chat'), rect(pg, '#browser-dock')), 'Navegador e Nico encaixados')
         rc, rb, rm = rect(pg, '#chat'), rect(pg, '#browser-dock'), rect(pg, '.main')
         check('Navegador e Nico abertos: o Nico encaixa ao lado e não cobre o Navegador', rc and rb and not overlap(rc, rb) and rc['r'] >= W - 2, (rc, rb))
         check('o Navegador tem largura útil e seus controles ficam visíveis', rb and rb['w'] >= 360 and inview(pg, '#browser-dock .bd-url', W, H) and inview(pg, '#browser-dock [data-bd=reload]', W, H), rb)
@@ -57,8 +82,9 @@ with Servico(falsos=['codex.exe'], env_extra={'CODE_ROOM_PREVIEW_PORT': str(port
         check('sem rolagem lateral', pg.evaluate('document.documentElement.scrollWidth <= innerWidth'))
 
         # 2) Prévia de um servidor local: origem própria, sandbox, sem sessão nem API do painel
-        pg.fill('#browser-dock .bd-url', f'http://localhost:{dev_port}/'); pg.keyboard.press('Enter'); pg.wait_for_timeout(1500)
+        pg.fill('#browser-dock .bd-url', f'http://localhost:{dev_port}/#project/site-a'); pg.keyboard.press('Enter')
         ifr = pg.locator('#browser-dock iframe.bd-iframe').first
+        ifr.wait_for()
         src, sb = ifr.get_attribute('src') or '', ifr.get_attribute('sandbox') or ''
         # servidor que aceita moldura abre direto na própria origem (como no Chrome); os que proíbem seguem pelo proxy /lp
         check('a prévia abre numa origem própria, não na do painel', src.startswith('http://127.0.0.1:') and f':{servico.port}/' not in src and ('/lp/' in src or src.startswith(f'http://127.0.0.1:{dev_port}/')), src[:80])
@@ -77,6 +103,9 @@ with Servico(falsos=['codex.exe'], env_extra={'CODE_ROOM_PREVIEW_PORT': str(port
             check('de dentro da prévia: a API do painel recusa', probe['api'] in ('bloqueado', 401, 403), probe)
         else: check('a prévia carregou no iframe', False, [f.url for f in pg.frames])
 
+        selection = api(f'browser/studio-selection?projectId={pa["id"]}&port={dev_port}&studioId=site-a')
+        check('API lê a seleção só se o projeto corresponde à pasta em foco', selection.get('selection') == {'composition': 'cenas/abertura.html', 'time': 8.125, 'target': 'titulo'}, selection)
+        check('API recusa seleção de outro projeto', api(f'browser/studio-selection?projectId={pb["id"]}&port={dev_port}&studioId=site-a') == {'selection': None})
         pg.locator('#browser-dock [data-bd=tweak]').click()
         review = pg.locator('#browser-dock .bd-tweak')
         review.locator('[name=scene]').fill('Abertura')
@@ -85,55 +114,71 @@ with Servico(falsos=['codex.exe'], env_extra={'CODE_ROOM_PREVIEW_PORT': str(port
         review.locator('[data-bd=save-review]').click()
         review.locator('[name=note]').fill('Subir a legenda')
         review.locator('button[type=submit]').click()
+        expect(pg.locator('#mission')).to_have_value(re.compile('Subir a legenda'))
         draft = pg.input_value('#mission')
         check('Ajustar prepara rascunho com cena, tempo e região', all(s in draft for s in ('Subir a legenda', 'Abertura', '00:08', 'Legenda inferior')) and not api('state')['runs'], draft)
+        pg.fill('#mission', '')
+        pg.locator('#browser-dock [data-bd=tweak]').click()
+        review.locator('[name=time]').fill('')
+        review.locator('[name=scene]').fill('')
+        review.locator('[name=note]').fill('Ajustar o título')
+        review.locator('button[type=submit]').click()
+        expect(pg.locator('#mission')).to_have_value(re.compile(r'8\.125 s'))
+        check('HyperFrames preenche composição e tempo da seleção', 'cenas/abertura.html' in pg.input_value('#mission'))
         pg.fill('#mission', '')
 
         # 3) Divisória: arrastar o Navegador, recarregar e voltar igual (salvo por projeto)
         g = rect(pg, '#browser-dock > .ws-grip'); w0 = rect(pg, '#browser-dock')['w']
-        pg.mouse.move(g['x'] + 4, g['y'] + g['h'] / 2); pg.mouse.down(); pg.mouse.move(g['x'] + 60, g['y'] + g['h'] / 2, steps=6); pg.mouse.up(); pg.wait_for_timeout(500)
+        pg.mouse.move(g['x'] + 4, g['y'] + g['h'] / 2); pg.mouse.down(); pg.mouse.move(g['x'] + 60, g['y'] + g['h'] / 2, steps=6); pg.mouse.up()
+        wait_until(lambda: api('state').get('workspace', {}).get(pa['id'], {}).get('preset') == 'personalizado', 'layout salvo no servidor')
         w1 = rect(pg, '#browser-dock')['w']
         check('arrastar a divisória muda a largura do Navegador', w1 < w0 - 30, (w0, w1))
-        pg.reload(); pg.wait_for_selector('.top-right', timeout=15000); pg.wait_for_timeout(1200)
+        pg.reload(); pg.wait_for_selector('.top-right', timeout=15000)
         if pg.locator('#browser-dock:not([hidden])').count() == 0: pg.click('[data-act=browser-toggle]')
         if pg.locator('#chat:not([hidden])').count() == 0: pg.click('[data-act=asst-toggle]')
-        pg.wait_for_timeout(800); w2 = rect(pg, '#browser-dock')['w']
+        pg.wait_for_selector('#shell.ws-nico-dock'); w2 = rect(pg, '#browser-dock')['w']
         check('depois de recarregar, o layout volta como deixei', abs(w2 - w1) < 4, (w1, w2))
+        clean = browser.new_context(viewport={'width': W, 'height': H})
+        clean.add_init_script("localStorage.setItem('cr.onb', JSON.stringify({setupDone:true,tourDone:true,helloSeen:true})); localStorage.setItem('cr.project', %s)" % json.dumps(pa['id']))
+        fresh = clean.new_page()
+        fresh.goto(f'{servico.base}/#{servico.key}')
+        expect(fresh.locator('[data-act=ws-menu]')).to_contain_text('Personalizado')
+        check('o layout vem do servidor em um navegador sem dados locais', fresh.evaluate("!localStorage.getItem('cr.ws')"))
+        clean.close()
         pg.locator('#browser-dock [data-bd=restore-review]').click()
         pg.wait_for_selector('#browser-dock .bd-tweak:not([hidden])')
         check('Retomar revisão recupera o ponto salvo depois de recarregar', review.locator('[name=time]').input_value() == '00:08' and review.locator('[name=region]').input_value() == 'Legenda inferior')
         pg.locator('#browser-dock [data-bd=tweak]').click()
-        g = rect(pg, '#browser-dock > .ws-grip'); pg.focus('#browser-dock > .ws-grip'); pg.keyboard.press('ArrowRight'); pg.wait_for_timeout(300)
+        g = rect(pg, '#browser-dock > .ws-grip'); pg.focus('#browser-dock > .ws-grip'); pg.keyboard.press('ArrowRight'); wait_until(lambda: rect(pg, '#browser-dock')['w'] < w2 - 10, 'largura após pressionar a seta')
         check('a divisória também funciona pelo teclado (setas)', rect(pg, '#browser-dock')['w'] < w2 - 10, rect(pg, '#browser-dock'))
 
         # 4) Modo Foco e presets
-        pg.click('[data-act=ws-menu]'); pg.click('[data-act=ws-focus]'); pg.wait_for_timeout(400)
+        pg.click('[data-act=ws-menu]'); pg.click('[data-act=ws-focus]'); pg.wait_for_selector('#shell.ws-focus')
         check('Modo Foco recolhe Atividade, Missão e Supervisor', pg.locator('.activity-card:visible').count() == 0)
-        pg.click('[data-act=ws-menu]'); pg.click('[data-act=ws-preset][data-id=video]'); pg.wait_for_timeout(800)
+        pg.click('[data-act=ws-menu]'); pg.click('[data-act=ws-preset][data-id=video]'); pg.wait_for_selector('#shell.ws-bd-center')
         rb, rc = rect(pg, '#browser-dock'), rect(pg, '#chat')
         check('Espaço Vídeo: a prévia ocupa o centro e o Nico fica ao lado', rb and rc and rb['w'] > W * 0.5 and not overlap(rb, rc) and 'Vídeo' in pg.inner_text('[data-act=ws-menu]'), (rb, rc))
         n_ifr = pg.locator('#browser-dock iframe').count()
-        pg.click('#ws-tabs [data-peek=page]'); pg.wait_for_timeout(300)
+        pg.click('#ws-tabs [data-peek=page]'); pg.wait_for_selector('#shell.ws-peek-page')
         check('com a prévia no centro, a aba Página mostra a página sem fechar a prévia', pg.is_visible('#view') and pg.evaluate("getComputedStyle(document.getElementById('browser-dock')).visibility") == 'hidden' and pg.locator('#browser-dock iframe').count() == n_ifr, (pg.is_visible('#view'), pg.evaluate("[getComputedStyle(document.getElementById('browser-dock')).visibility, document.getElementById('shell').className, !!document.getElementById('ws-tabs')]"), pg.locator('#browser-dock iframe').count()))
-        pg.click('#ws-tabs [data-peek=browser]'); pg.wait_for_timeout(300)
+        pg.click('#ws-tabs [data-peek=browser]'); pg.wait_for_selector('#shell:not(.ws-peek-page)')
         check('a aba Prévia traz a prévia de volta', pg.evaluate("getComputedStyle(document.getElementById('browser-dock')).visibility") == 'visible')
-        pg.click('[data-act=ws-menu]'); pg.click('[data-act=ws-preset][data-id=codigo]'); pg.wait_for_selector('#term-dock:not([hidden])', timeout=30000); pg.wait_for_timeout(800)
+        pg.click('[data-act=ws-menu]'); pg.click('[data-act=ws-preset][data-id=codigo]'); pg.wait_for_selector('#term-dock:not([hidden])', timeout=30000)
         rt, rc = rect(pg, '#term-dock'), rect(pg, '#chat')
         check('Espaço Código: terminal aberto e sem passar por baixo do Nico', rt and rc and rt['r'] <= rc['x'] + 2, (rt, rc))
 
         # 5) Por projeto: o outro projeto tem o próprio layout
         atual = pg.input_value('#project-select'); outro = pa['id'] if atual == pb['id'] else pb['id']
-        pg.select_option('#project-select', outro); pg.wait_for_timeout(700)
+        pg.select_option('#project-select', outro); expect(pg.locator('[data-act=ws-menu]')).to_contain_text('Padrão')
         check('outro projeto abre com o layout dele (Padrão)', 'Padrão' in pg.inner_text('[data-act=ws-menu]'), pg.inner_text('[data-act=ws-menu]'))
-        pg.select_option('#project-select', atual); pg.wait_for_timeout(700)
+        pg.select_option('#project-select', atual); expect(pg.locator('[data-act=ws-menu]')).to_contain_text('Código')
         check('voltar ao projeto traz o layout salvo dele', 'Código' in pg.inner_text('[data-act=ws-menu]'))
         # 6) Ctrl+K: “Espaço Vídeo”
-        pg.wait_for_timeout(600); pg.evaluate("document.activeElement?.blur()"); pg.keyboard.press('Control+k')   # dentro do terminal o Ctrl+K é do shell
-        pg.wait_for_selector('.pal-q', state='visible', timeout=5000); pg.fill('.pal-q', 'espaço vídeo'); pg.wait_for_timeout(200); pg.keyboard.press('Enter')
-        try: pg.wait_for_function("document.querySelector('[data-act=ws-menu]')?.innerText.includes('Vídeo')", timeout=6000)
-        except Exception: pass
+        pg.evaluate("document.activeElement?.blur()"); pg.keyboard.press('Control+k')   # dentro do terminal o Ctrl+K é do shell
+        pg.wait_for_selector('.pal-q', state='visible', timeout=5000); pg.fill('.pal-q', 'espaço vídeo'); pg.keyboard.press('Enter')
+        expect(pg.locator('[data-act=ws-menu]')).to_contain_text('Vídeo')
         check('Ctrl+K aplica o Espaço Vídeo', 'Vídeo' in pg.inner_text('[data-act=ws-menu]'), (pg.inner_text('[data-act=ws-menu]'), pg.evaluate("[window.crWorkspace?.state?.preset, document.querySelector('.pal-box') ? 'paleta aberta' : 'paleta fechada', document.activeElement?.className]")))
-        pg.click('[data-act=ws-menu]'); pg.click('[data-act=ws-reset]'); pg.wait_for_timeout(400)
+        pg.click('[data-act=ws-menu]'); pg.click('[data-act=ws-reset]'); expect(pg.locator('[data-act=ws-menu]')).to_contain_text('Padrão')
         check('Restaurar o padrão volta ao layout padrão', 'Padrão' in pg.inner_text('[data-act=ws-menu]'))
         pg.screenshot(path=os.path.join(tempfile.gettempdir(), 'ws-final.png'))
         check('sem erro de console', not errs, errs[:3])

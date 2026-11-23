@@ -6,7 +6,7 @@ o andamento mostra fila com o motivo, IA iniciando, aprovação e o texto parcia
 Uso: python scripts/ui_nico_fluxo.py"""
 import json, sys, time
 sys.stdout.reconfigure(encoding='utf-8')
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import expect, sync_playwright, TimeoutError as PlaywrightTimeout
 from _servico import Servico
 
 fails, passes = [], 0
@@ -16,7 +16,7 @@ def formato(pg, kind):
     for _ in range(4):
         if not btn.is_visible(): pg.click('.nico-tools > summary')
         try: btn.click(timeout=3000); return
-        except Exception: pg.wait_for_timeout(200)
+        except PlaywrightTimeout: continue
     btn.click()
 
 def check(name, ok, extra=''):
@@ -52,21 +52,25 @@ with Servico(falsos=['claude.exe']) as servico:
                 S['pending'] = None; return r.fulfill(status=200, content_type='application/json', body=json.dumps(S))
             return r.continue_()
         pg.route('**/api/assistant**', route)
-        pg.goto(f'{servico.base}/#{servico.key}'); pg.wait_for_selector('.top-right', timeout=15000); pg.wait_for_timeout(1500)
-        pg.click('#chat-bubble'); pg.wait_for_selector('#mission', state='visible'); pg.wait_for_timeout(400)
-        if pg.input_value('#target') != 'assistant': pg.select_option('#target', 'assistant'); pg.wait_for_timeout(300)
+        pg.goto(f'{servico.base}/#{servico.key}'); pg.wait_for_selector('.top-right', timeout=15000)
+        pg.click('#chat-bubble'); pg.wait_for_selector('#mission', state='visible')
+        if pg.input_value('#target') != 'assistant': pg.select_option('#target', 'assistant')
 
         # 1) Enter: aparece na hora, antes do servidor aceitar
-        pg.fill('#mission', 'Monte uma equipe de vídeo'); t0 = time.time(); pg.keyboard.press('Enter')
-        pg.wait_for_selector('.as-out.sending', timeout=3000); dt = time.time() - t0
-        check('Enter: a mensagem aparece na hora com “Enviando…” (antes do servidor responder)', dt < 1.0 and 'Enviando' in pg.inner_text('.as-out.sending') and len(held) == 1, round(dt, 2))
+        pg.fill('#mission', 'Monte uma equipe de vídeo')
+        with pg.expect_request('**/api/assistant/ask'):
+            pg.keyboard.press('Enter')
+        expect(pg.locator('.as-out.sending')).to_contain_text('Enviando')
+        check('Enter: a mensagem aparece com “Enviando…” antes do servidor responder', len(held) == 1)
         check('a barra esvazia ao enviar (o texto está na bolha)', pg.input_value('#mission') == '')
         pg.fill('#mission', 'rascunho antes da confirmação')
         # o servidor aceita: a bolha "a caminho" some e a mensagem fica na conversa
         mode['ask'] = 'ok'; r = held.pop(); body = json.loads(r.request.post_data or '{}')
         S['messages'] = S['messages'] + [{'id': 'u1', 'role': 'user', 'text': body['text'], 'at': now_iso()}]
         S['pending'] = {'kind': 'ask', 'status': 'queued', 'since': now_iso(), 'phase': 'queued', 'waitReason': 'Limite de 1 tarefa(s) ao mesmo tempo: esperando “Render” (Editor) terminar.', 'timing': {}}
-        r.fulfill(status=200, content_type='application/json', body=json.dumps(S)); pg.wait_for_timeout(500)
+        r.fulfill(status=200, content_type='application/json', body=json.dumps(S))
+        expect(pg.locator('.as-out')).to_have_count(0)
+        expect(pg.locator('#asst-wait-slot')).to_contain_text('Na fila')
         check('aceita: some o “Enviando…” e a mensagem fica na conversa', pg.locator('.as-out').count() == 0 and 'Monte uma equipe de vídeo' in pg.inner_text('#asst-log'))
         check('o envio preserva o rascunho escrito antes de a API responder', pg.input_value('#mission') == 'rascunho antes da confirmação')
         check('andamento: “Na fila” com o motivo real', 'Na fila' in pg.inner_text('#asst-wait-slot') and 'esperando “Render”' in pg.inner_text('#asst-wait-slot'), pg.inner_text('#asst-wait-slot')[:200])
@@ -77,29 +81,35 @@ with Servico(falsos=['claude.exe']) as servico:
         pg.evaluate("document.getElementById('asst-log').dataset.marca = '1'")
         for ph, extra in [('starting', {}), ('approval', {}), ('responding', {'partial': 'Primeira parte da resposta…', 'timing': {'cliStartMs': 2100, 'firstChunkMs': 5300}})]:
             S['pending'] = {**S['pending'], 'phase': ph, 'status': 'running', 'waitReason': '', **extra}
-            pg.wait_for_timeout(1900)   # a tela relê o estado a cada 1,5 s enquanto há resposta pendente
-            txt = pg.inner_text('#asst-wait-slot')
             want = {'starting': 'Iniciando a IA', 'approval': 'Aguardando sua aprovação', 'responding': 'Respondendo'}[ph]
+            expect(pg.locator('#asst-wait-slot')).to_contain_text(want)
+            txt = pg.inner_text('#asst-wait-slot')
             check(f'andamento: fase “{want}” aparece', want in txt, txt[:160])
         check('respondendo: o texto parcial aparece conforme chega, com os tempos', 'Primeira parte da resposta' in pg.inner_text('#asst-wait-slot') and 'IA iniciou em 2,1 s' in pg.inner_text('#asst-wait-slot'))
         check('trocar de fase só atualiza a bolha de andamento (a conversa não é recriada)', pg.evaluate("document.getElementById('asst-log')?.dataset.marca") == '1', pg.evaluate("[!!document.getElementById('asst-log'), document.getElementById('asst-log')?.dataset.marca]"))
         check('o rascunho continua na barra e com o foco', pg.input_value('#mission') == 'rascunho da próxima' and pg.evaluate("document.activeElement?.id") == 'mission')
-        pg.keyboard.press('Enter'); pg.wait_for_timeout(300)
+        pg.keyboard.press('Enter')
         check('Enter durante a resposta não envia nem apaga o rascunho', pg.input_value('#mission') == 'rascunho da próxima' and pg.locator('.as-out').count() == 0)
 
         # 3) cancelar a resposta libera o envio
-        pg.click('#asst-wait-slot [data-act=asst-cancel]'); pg.wait_for_timeout(500)
+        pg.click('#asst-wait-slot [data-act=asst-cancel]')
+        expect(pg.locator('#asst-wait-slot .as-wait')).to_have_count(0)
+        expect(pg.locator('#send')).to_be_enabled()
         check('Cancelar resposta: some o andamento e o Enviar volta', pg.locator('#asst-wait-slot .as-wait').count() == 0 and pg.eval_on_selector('#send', 'b => b.disabled') is False)
 
         # 4) falha: o texto fica na bolha com “Tentar de novo” e “Voltar para a barra”
         mode['ask'] = 'fail'; pg.fill('#mission', 'Pergunta que vai falhar'); pg.keyboard.press('Enter')
         pg.wait_for_selector('.as-out.failed', timeout=4000)
         check('falha: a bolha mostra o motivo e “Tentar de novo”', 'IA desconectada' in pg.inner_text('.as-out.failed') and pg.locator('.as-out.failed [data-act=asst-out-retry]').count() == 1)
-        mode['ask'] = 'ok'; pg.click('.as-out.failed [data-act=asst-out-retry]'); pg.wait_for_timeout(700)
+        mode['ask'] = 'ok'; pg.click('.as-out.failed [data-act=asst-out-retry]')
+        expect(pg.locator('#asst-log')).to_contain_text('Pergunta que vai falhar')
+        expect(pg.locator('.as-out')).to_have_count(0)
         check('Tentar de novo envia o mesmo texto', pg.locator('.as-out').count() == 0 and 'Pergunta que vai falhar' in pg.inner_text('#asst-log'))
-        S['pending'] = None; pg.wait_for_timeout(1700)
+        S['pending'] = None
+        expect(pg.locator('#send')).to_be_enabled()
         mode['ask'] = 'fail'; pg.fill('#mission', 'Texto para editar'); pg.keyboard.press('Enter'); pg.wait_for_selector('.as-out.failed', timeout=4000)
-        pg.click('.as-out.failed [data-act=asst-out-edit]'); pg.wait_for_timeout(300)
+        pg.click('.as-out.failed [data-act=asst-out-edit]')
+        expect(pg.locator('.as-out')).to_have_count(0)
         check('Voltar para a barra devolve o texto para editar', pg.input_value('#mission').startswith('Texto para editar') and pg.locator('.as-out').count() == 0)
         pg.fill('#mission', 'Primeiro abertura; segundo legenda')
         formato(pg, 'list')

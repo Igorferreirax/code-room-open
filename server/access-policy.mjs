@@ -8,9 +8,11 @@
 // Windows, mudam a rede, instalam atualizações ou pareiam aparelhos.
 const LOCAL_ONLY = [
   { re: /^\/api\/term(\/|$)/, all: true, why: 'terminais' },            // abrir, digitar, ler a saída e fechar terminais
+  { re: /^\/api\/browser\/studio-selection$/, all: true, why: 'seleção do HyperFrames' },
   { re: /^\/api\/terminal$/, all: true, why: 'terminal do Windows' },
   { re: /^\/api\/open$/, all: true, why: 'abrir arquivos e programas' },
   { re: /^\/api\/voice\/(native|global)$/, all: true, why: 'voz global do Windows' },
+  { re: /^\/api\/nico\/open$/, all: true, why: 'atalho do Nico' },
   { re: /^\/api\/voice-hotkey$/, all: true, why: 'atalho de voz' },
   { re: /^\/api\/network(\/|$)/, all: false, why: 'configuração de rede' },
   { re: /^\/api\/updates\/(download|install|settings)$/, all: false, why: 'instalar atualizações' },

@@ -108,7 +108,9 @@ export function fixProposal(proposal, world, planned = { agents: [], teams: [], 
       if (!project) { notes.push(`reaproveitei o agente “${existing.name}” que você já tem (${existing.provider})`); return { raw, n: null, notes }; }
       raw = { acao: 'vincular_agente', agente: existing.name, provedor: existing.provider, projeto: project };
     } else if (!world.connected.has(raw.provedor)) {
-      const alt = chooseProvider(null, world.connected);
+      const alt = world.routing
+        ? world.routing.executionOrder.find(id => !world.routing.policy.conserve.includes(id))
+        : chooseProvider(null, world.connected);
       if (alt) { notes.push(`“${short(raw.nome, 60)}” vai usar ${alt}, porque ${short(raw.provedor, 30) || 'a IA pedida'} não está conectada aqui`); raw = { ...raw, provedor: alt }; delete raw.modelo; delete raw.esforco; }
     }
   }
@@ -616,8 +618,8 @@ export class Assistant {
     if (!old || JSON.stringify(KEYS.map(k => !!old[k] && typeof old[k] === 'boolean' ? true : old[k] ?? '')) !== JSON.stringify(KEYS.map(k => !!want[k] && typeof want[k] === 'boolean' ? true : want[k] ?? ''))) this.store.put('agents', { ...base, ...(old || {}), ...want, revision: (old?.revision || 0) + 1 });
     return id;
   }
-  #task(provider, objective, tag, { pilot = false, projectId = null, extraDir = null, imagePath = null } = {}) {
-    const agentId = this.#ensure(provider, pilot), pj = pilot && projectId ? this.store.get('projects', projectId) : null;
+  #task(provider, objective, tag, { pilot = false, projectRead = false, projectId = null, extraDir = null, imagePath = null } = {}) {
+    const agentId = this.#ensure(provider, pilot), pj = (pilot || (projectRead && PROVIDER_ORDER.includes(provider))) && projectId ? this.store.get('projects', projectId) : null;
     const useProject = pj && !pj.internal && pj.area !== 'Financeiro' ? pj.id : ASSISTANT_PROJECT;
     const { task } = this.createTaskFn(this.store, { projectId: useProject, agentId, requestId: `assistant:${tag}:${randomUUID()}`, objective, extraDir, imagePath, criteria: [], limits: { timeoutMs: (pilot ? 20 : 4) * 60 * 1000 } });
     this.pump(); return task;
@@ -726,7 +728,7 @@ export class Assistant {
     const p = await this.#pickProvider(provider), maxB = this.#maxBudget(p), task = this.#task(p, briefingPrompt(maxB < TASK_BUDGET ? manual.text.slice(0, Math.max(4000, maxB - 4000)) : manual.text), 'brief');
     this.#save({ briefing: { taskId: task.id, provider: p, at: new Date(this.now()).toISOString() }, error: null }); return this.status();
   }
-  async ask(text, { projectId = null, screen = '', extraDir = null, image = null, readOnly = false, origin = 'local' } = {}) {
+  async ask(text, { projectId = null, screen = '', extraDir = null, image = null, readOnly = false, projectRead = false, origin = 'local' } = {}) {
     await this.#sync(); let s = this.s; const q = String(text ?? '').trim(); if (!q) throw new Error('Escreva a sua pergunta.');
     if (q.length > MAX_QUESTION) throw new Error(`A pergunta passou de ${MAX_QUESTION} caracteres.`);
     const focusProject = projectId ? this.store.get('projects', projectId) : null, scopeId = focusProject?.internal ? null : focusProject?.id || null;
@@ -770,7 +772,7 @@ export class Assistant {
       // Um agente já está editando o projeto em foco: o Nico responde da pasta interna dele (não espera a tarefa
       // terminar e não mexe nos mesmos arquivos). Ações do Code Room (iniciar tarefa, criar agente…) continuam valendo.
       sidelined = !!(pilot && projectId && this.store.list('tasks').some(x => x.project?.id === projectId && x.agent?.mode === 'write' && !String(x.agent?.id || '').startsWith('assistant-') && !x.isolate && ['running', 'cancelling'].includes(x.status)));
-      task = this.#task(p, prompt, 'ask', { pilot, projectId: sidelined ? null : projectId, extraDir, imagePath });
+      task = this.#task(p, prompt, 'ask', { pilot, projectRead, projectId: sidelined ? null : projectId, extraDir, imagePath });
     } catch (e) { removeChatImage(this.dataDir, imagePath); throw e; }
     const th = s.thread || { id: 't1', title: 'Conversa 1' }, title = /^Conversa \d+$/.test(th.title) && !(s.messages || []).some(m => m.role === 'user') ? short(q, 28) : th.title;
     this.#save({ pending: { kind: 'ask', taskId: task.id, threadId: th.id, pilot, question: q, origin: origin === 'remote' || origin === 'device' ? 'remote' : 'local', ...(sidelined ? { sidelined: true } : {}), ...(switchedFrom ? { switched: p } : {}), projectId: scopeId, at: new Date(this.now()).toISOString() }, thread: { ...th, title }, messages: [...(s.messages || []), { id: randomUUID(), role: 'user', text: q, hasImage: !!imagePath, at: new Date(this.now()).toISOString(), context: { ...context, ...(extraDir ? { extraDir: task.extraDir, extraAccess: pilot ? 'edit' : 'read' } : {}) } }], error: null });

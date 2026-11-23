@@ -14,10 +14,11 @@ import { acquireInstanceLock } from '../server/single-instance.mjs';
 import { buildFolderUndo, undoFolderMoves } from '../server/folder-undo.mjs';
 import { getPolicy, savePolicy, quotaHeadroom, aletheCommandReport, startComparison, pickFallbackProvider } from '../server/alethe-playbook.mjs';
 import { stripSelfIntro, canAutoApplyInPilot, Assistant, loadManual } from '../server/assistant.mjs';
+import { agyFromUsage } from '../server/usage.mjs';
 import { Orchestrator } from '../server/orchestrator.mjs';
 import { Updates } from '../server/updates.mjs';
 import { isLeadAgent, pendingList } from '../public/views.js';
-import { adaptPreviewUrl } from '../public/browser-dock.js';
+import { adaptPreviewUrl, sshTunnelCommand } from '../public/browser-dock.js';
 import { scanProjectPages, liveContentType } from '../server/live-preview.mjs';
 import { captureTaskCheckpoint, revertTaskChanges } from '../server/task-checkpoint.mjs';
 import { hostAllowed, originAllowed } from '../server/network.mjs';
@@ -316,4 +317,28 @@ test('Pacote .zip em Node puro: compacta textos e mídias com nomes UTF-8 e recu
   assert.equal(parsed[0].data.toString('utf8'), txt);
   assert.equal(parsed[1].name, 'cenas/capa.png');
   assert.deepEqual(parsed[1].data, bin);
+});
+
+test('Antigravity: conserva Claude e usa apenas as janelas do Gemini padrão no roteamento', () => {
+  const store = new Store(':memory:');
+  try {
+    const reset = new Date(Date.now() + 3600000).toISOString();
+    const limits = agyFromUsage(`Gemini Models\tWeekly Limit Remaining\t70%\t${reset}\nClaude and GPT models\tWeekly Limit Remaining\t0%\t${reset}`);
+    store.put('settings', { ...limits, id: 'limits:agy' });
+    savePolicy(store, { goal: 'save', conserve: ['claude'] });
+    const connected = new Set(['claude', 'agy', 'x-outro']);
+    assert.equal(quotaHeadroom(store, connected).byId.agy.usedPercent, 30);
+    assert.equal(pickFallbackProvider(store, 'codex', connected), 'agy');
+    store.put('settings', { ...limits, id: 'limits:agy', observedAt: '2000-01-01' });
+    assert.equal(quotaHeadroom(store, connected).byId.agy.usedPercent, null);
+    assert.equal(pickFallbackProvider(store, 'codex', new Set(['claude', 'x-outro'])), null);
+  } finally { store.close(); }
+});
+
+test('SSH: gera encaminhamento apenas em loopback e recusa valores que virariam opções ou comandos', () => {
+  const values = { host: 'igor@exemplo.com', local: 4300, remote: 3002 };
+  assert.equal(sshTunnelCommand(values), 'ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:4300:127.0.0.1:3002 -- igor@exemplo.com');
+  assert.equal(sshTunnelCommand({ ...values, host: '-oProxyCommand=calc' }), '');
+  assert.equal(sshTunnelCommand({ ...values, host: 'exemplo.com;calc' }), '');
+  assert.equal(sshTunnelCommand({ ...values, remote: '3002 -R' }), '');
 });

@@ -24,7 +24,8 @@ Os arquivos de segredo são gravados com permissão restrita. **No Windows essa 
 ## O que sai, para onde e quando
 | O quê | Para onde | Quando | O que vai |
 | --- | --- | --- | --- |
-| Pedidos às IAs | O provedor da IA que **você** escolheu (Codex, Claude, Antigravity), pelo CLI dela, sob os termos e a cota da sua conta | Quando uma tarefa roda | O objetivo, o contexto e a memória do projeto, as skills escolhidas, notas do Obsidian (se você ligou), arquivos das pastas de referência, prints anexados ao chat e o material de outros agentes |
+| Leitura de cota | Antigravity ou Claude Code, pelo CLI já conectado | Quando você clica em atualizar a leitura | Antigravity recebe o comando de consulta de uso, e Claude Code recebe uma pergunta curta para obter a janela de cota |
+| Pedidos às IAs | O provedor da IA que **você** escolheu (Codex, Claude, Antigravity), pelo CLI dela, sob os termos e a cota da sua conta. Se você ligar a troca de IA por cota, uma consulta elegível pode seguir para outra conta conectada | Quando uma tarefa roda | O objetivo, o contexto e a memória do projeto, as skills escolhidas, notas do Obsidian (se você ligou), arquivos das pastas de referência, prints anexados ao chat e o material de outros agentes |
 | Hermes | O seu servidor, por SSH | Só se você configurar | O mesmo pedido, para o seu servidor |
 | Pesquisar na web | A internet, pelo Claude | Só em agentes com a opção ligada | As buscas e as páginas lidas |
 | Verificar atualização | `api.github.com` (e, para baixar, hosts do GitHub) | A cada verificação; dá para desligar em Configurações › Atualizações | Nada seu; o GitHub vê o seu IP. O arquivo só é aceito se o SHA-256 bater |
@@ -59,6 +60,7 @@ As regras ficam num arquivo só, `server/access-policy.mjs`, e têm teste própr
 
 - **Só no próprio computador** (chave principal pedindo de 127.0.0.1): terminais (abrir, digitar, ler a saída), abrir arquivos e programas, voz global e atalho de voz do Windows, mudar a rede, baixar e instalar atualizações e parear aparelhos. Mesmo com a chave principal, um pedido vindo do Tailscale ou da rede local é recusado nessas operações.
 - **Celular pareado**: recebe do estado só o que a tela dele usa. Caminhos de pastas, instruções dos agentes, ferramentas liberadas e executáveis ficam no computador. O Nico do celular só aprova ações de uma lista fechada (iniciar, cancelar ou repetir tarefa, criar agente ou equipe, rotinas, notas e afins). Ações que rodam programas, mexem em pastas ou em permissões, e qualquer ação nova, ficam para o computador.
+- **Workspace:** as preferências de layout ficam no banco local por projeto. No botão Ajustar, o Code Room lê a composição, o alvo e o tempo da seleção no HyperFrames aberto em 127.0.0.1. Esses campos ficam no rascunho até você enviar ao Nico. O painel também pode montar um comando de túnel SSH para você executar no terminal; o servidor escolhido recebe a conexão só quando você executa o comando.
 - **Prévia isolada**: o HTML e o JavaScript dos seus projetos (Navegador interno, `/live` e `/lp`) rodam numa origem própria (porta do painel + 1, só em 127.0.0.1), separada do painel e da API. A página da prévia não lê a sessão do painel e a API recusa pedidos vindos dela. Pela origem do painel (por exemplo, no celular), a prévia abre em sandbox, sem acesso à sessão. O iframe do Navegador interno também usa sandbox.
 
 ## Como conferir

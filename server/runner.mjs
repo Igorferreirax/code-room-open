@@ -323,8 +323,15 @@ export class Runner {
     transition(this.store, fresh, taskStatus, { unblock: suggestUnblocks(attempt.denials), error, reason: error, failureKind, usage: attempt.usage, modelReported: attempt.modelReported || (status === 'completed' ? configuredModel(task.agent) : null) || undefined, result: { summary: attempt.answer.slice(-2000), deliverables, ...(checkpoint ? { checkpoint } : {}), ...(qaGate ? { qaGate } : {}), ...(task.extraDir ? { externalDeliverables } : {}), ...(folderUndo ? { folderUndo: { available: true, moves: folderUndo.moves, createdDirs: folderUndo.createdDirs, undoneAt: null } } : {}), readOnlyViolation: violation, ...(freeActions.length ? { freeActions } : {}), attemptId: attempt.id, ...(entry.isolation ? { isolation: entry.isolation } : {}) } });
     this.store.release(task.id); this.active.delete(task.id);
     approvals.endTask(task.id);   // o que ficou pendente cai; "permitir sempre" vale só para esta tarefa
-    if (taskStatus === 'failed' && failureKind === 'rate_limit' && !fresh.fallbackUsed && fresh.project?.area !== 'Financeiro' && fresh.project?.id !== 'assistant-internal' && this.store.get('settings', 'orchestrationPolicy')?.autoFallback === true) {
-      const alt = pickFallbackProvider(this.store, fresh.agent.provider, this.availableProviders(), { hasExtraDir: !!fresh.extraDir, isFinance: false });
+    // A troca envia o pedido a outra conta. Só repetimos consultas sem sessão retomada, ferramentas ou efeitos detectados.
+    const a = fresh.agent;
+    const plainRead = a.mode === 'read' && !fresh.resume && !fresh.extraDir && !attempt.answer && !violation
+      && !a.unrestricted && !a.web && !a.skillTool && (!a.browser || a.browser === 'off')
+      && !a.commands?.length && !a.mcpTools?.length;
+    if (taskStatus === 'failed' && failureKind === 'rate_limit' && plainRead && !fresh.fallbackUsed
+      && ['codex', 'claude', 'agy'].includes(a.provider) && !isAssistantTask(fresh) && fresh.project?.area !== 'Financeiro'
+      && this.store.get('settings', 'orchestrationPolicy')?.autoFallback === true) {
+      const alt = pickFallbackProvider(this.store, fresh.agent.provider, this.availableProviders());
       if (alt) {
         const oldProv = fresh.agent.provider;
         this.event(fresh.id, { type: 'diagnostic', text: `Cota de ${oldProv} atingida: reencaminhando automaticamente para ${alt} para não parar a fila.` });
@@ -336,14 +343,10 @@ export class Runner {
           failureKind: null,
           resume: null,
           agent: {
-            ...fresh.agent,
+            ...a,
             provider: alt,
             model: '',
             effort: '',
-            commands: alt === 'claude' ? fresh.agent.commands : [],
-            mcpTools: alt === 'claude' ? fresh.agent.mcpTools : [],
-            browser: alt === 'agy' ? 'off' : (fresh.agent.browser === 'chrome' && alt !== 'claude' ? 'isolado' : fresh.agent.browser),
-            web: alt === 'claude' ? fresh.agent.web : false,
           },
         });
         queueMicrotask(() => this.pump());
@@ -379,5 +382,5 @@ export class Runner {
     await this.terminate(entry);
     return this.store.get('tasks', id);
   }
-  status() { return { executorId: this.executorId, paused: this.paused(), budget: this.budget(), concurrency: this.concurrency(), active: [...this.active.values()].map(e => ({ taskId: e.task.id, attemptId: e.attempt.id, provider: e.task.agent.provider, project: e.task.project.name, startedAt: e.attempt.startedAt })) }; }
+  status() { return { occupied: [...this.active.values()].filter(e => !isAssistantTask(e.task)).length, executorId: this.executorId, paused: this.paused(), budget: this.budget(), concurrency: this.concurrency(), active: [...this.active.values()].map(e => ({ taskId: e.task.id, attemptId: e.attempt.id, provider: e.task.agent.provider, project: e.task.project.name, startedAt: e.attempt.startedAt })) }; }
 }

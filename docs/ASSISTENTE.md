@@ -64,6 +64,8 @@ Ações aceitas:
 4. `criar_agente`: `nome`, `funcao`, `provedor`, `permissao` (`read` ou `write`), `ambiente`, `capacidades`, `instrucoes` (prompt claro do papel), `projeto` opcional (já vincula), `modelo` e `esforco` opcionais. Extras desligados por padrão (nunca em Financeiro): `navegador` (`isolado` em Claude/Codex; `chrome` só Claude), `pesquisar_web` (`true`, só Claude), `programas` (só Claude, até 10 nomes simples como `["ffmpeg","node"]`, nunca shells/rm) e `mcp` (só Claude, até 6 servidores como `["flow-studio"]`). Agente existente: use `vincular_agente`.
 5. `vincular_agente`: `agente`, `projeto` e `provedor` opcional. Traz um agente existente para o projeto mantendo o perfil.
 6. `ajustar_agente`: `agente` e os campos a alterar: `provedor`, `modelo` (`""` volta ao padrão), `esforco`, `permissao`, `funcao`, `instrucoes`, `capacidades`, `pesquisar_web`, `navegador`, `programas` ou `mcp`.
+Antes de montar equipe, confira os agentes e equipes do projeto. Use um especialista para pedidos simples. Para cada etapa extra, indique a entrega, a pasta ou os arquivos em escopo, os critérios de aceite e de quem ela depende. A cota ajuda a decidir entre especialistas igualmente aptos. Quem implementa deve ser diferente de quem faz uma revisão independente.
+
 7. `criar_equipe`: `nome`, `membros` (`[{ "papel": "desenvolvedor", "agente": "..." }]`) e `projeto` opcional.
 8. `definir_skills`: `agente` e `skills` (1 a 8 nomes listados em “Skills disponíveis”).
 9. `criar_skill`: `nome` (`letras-numeros-hifen`), `descricao` (1 frase) e `instrucoes` (20 a 6000 caracteres).

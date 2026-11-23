@@ -5,7 +5,7 @@
 # - CODE_ROOM_NO_BROWSER=1 não abre o navegador (usado nos testes).
 # - No primeiro uso do pacote Windows pergunta se quer o ícone na área de trabalho (uma vez só).
 # -Silencioso: só inicia o serviço e o ícone da bandeja (sem abrir janela nem perguntar nada). É o que o "Iniciar com o Windows" usa.
-param([switch]$Silencioso)
+param([switch]$Silencioso, [switch]$Nico)
 if ($Silencioso) { $env:CODE_ROOM_NO_BROWSER = '1'; $env:CODE_ROOM_NO_PROMPT = '1' }
 $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path $PSScriptRoot -Parent
@@ -15,7 +15,7 @@ $nodePath = if ($packaged) { $bundledNode } else { (Get-Command node.exe -ErrorA
 if ($packaged) { $env:PATH = $env:PATH + ';' + (Join-Path $projectRoot 'runtime') }   # no fim: o Node do sistema, se houver, tem prioridade
 $dataDir = if ($env:CODE_ROOM_DATA) { $env:CODE_ROOM_DATA } elseif ($packaged) { Join-Path $env:LOCALAPPDATA 'CodeRoom\data' } else { Join-Path $projectRoot '.data' }
 # Porta: CODE_ROOM_PORT manda. Sem ela, usa 4780 (ou a última escolhida, guardada em port.txt). Se a porta estiver
-# ocupada por outro programa (inclusive outro Code Room), escolhe a próxima livre entre 4781 e 4799.
+# ocupada por outro programa, escolhe uma porta livre entre 4781 e 4799. A abertura normal reaproveita um Code Room já ativo.
 function Test-PortaEmUso([int]$p) { try { $c = New-Object Net.Sockets.TcpClient; $c.Connect('127.0.0.1', $p); $c.Close(); $true } catch { $false } }
 # A caixa de erro só aparece quando há uma pessoa para ver (CODE_ROOM_NO_PROMPT=1, usado nos testes, na atualização e no início silencioso, só escreve o erro: uma caixa invisível travaria o processo para sempre).
 function Show-Erro([string]$msg) { Write-Host $msg; if ($dataDir) { try { Add-Content -LiteralPath (Join-Path $dataDir 'start-error.log') -Value ('{0:s} {1}' -f (Get-Date), $msg) } catch {} }; if ($env:CODE_ROOM_NO_PROMPT -ne '1') { try { Add-Type -AssemblyName System.Windows.Forms; [void][System.Windows.Forms.MessageBox]::Show($msg, 'Code Room', 'OK', 'Error') } catch {} } }
@@ -30,20 +30,42 @@ $keyFile = Join-Path $dataDir 'access.key'
 $reachable = $false
 function Test-NossoServico([int]$p) {
   if (-not (Test-Path -LiteralPath $keyFile)) { return $false }
-  try { $k = (Get-Content -LiteralPath $keyFile -Raw).Trim(); $null = Invoke-RestMethod -Uri "http://127.0.0.1:$p/api/state" -Headers @{'X-Code-Room-Key'=$k} -TimeoutSec 2; $true } catch { $false }
+  try { $k = (Get-Content -LiteralPath $keyFile -Raw).Trim(); $null = Invoke-RestMethod -Uri "http://127.0.0.1:$p/api/whoami" -Headers @{'X-Code-Room-Key'=$k} -TimeoutSec 4; $true } catch { $false }
 }
 function Test-OutroCodeRoom([int]$p) {
-  try { $m = Invoke-RestMethod -Uri "http://127.0.0.1:$p/manifest.webmanifest" -TimeoutSec 1; return ($m.name -eq 'Code Room') } catch { return $false }
+  try {
+    $response = Invoke-WebRequest -UseBasicParsing -Uri "http://127.0.0.1:$p/manifest.webmanifest" -TimeoutSec 2
+    $manifest = if ($response.Content -is [byte[]]) { [Text.Encoding]::UTF8.GetString($response.Content) } else { $response.Content }
+    return (($manifest | ConvertFrom-Json).name -eq 'Code Room')
+  } catch { return $false }
 }
-function Focus-JanelaExistente {
-  try { return [bool](New-Object -ComObject WScript.Shell).AppActivate('Code Room') } catch { return $false }
+function Focus-JanelaExistente([int]$porta) {
+  try {
+    $shell = New-Object -ComObject WScript.Shell
+    return $shell.AppActivate("Code Room · $porta") -or $shell.AppActivate('Code Room')
+  } catch { return $false }
+}
+$guardaInicio = $null
+$guardaAdquirida = $false
+try {
+if (-not $portaExplicita -and $env:CODE_ROOM_ALLOW_MULTI -ne '1') {
+  $guardaInicio = New-Object System.Threading.Mutex($false, 'Local\CodeRoom.Inicio')
+  try { $guardaAdquirida = $guardaInicio.WaitOne(15000) } catch [System.Threading.AbandonedMutexException] { $guardaAdquirida = $true }
+  if (-not $guardaAdquirida) { throw 'Outra abertura do Code Room ainda está em andamento.' }
+  $escutas = @([System.Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners() | ForEach-Object Port)
+  $candidatas = @($port) + @(4780..4799 | Where-Object { $_ -ne $port })
+  foreach ($candidata in $candidatas) {
+    if ($escutas -notcontains $candidata -or -not (Test-OutroCodeRoom $candidata)) { continue }
+    if (Test-NossoServico $candidata) { $port = $candidata; break }
+    Write-Host "O Code Room na porta $candidata já está aberto."
+    if ($env:CODE_ROOM_NO_BROWSER -ne '1' -and -not (Focus-JanelaExistente $candidata)) {
+      $ativo = "http://127.0.0.1:$candidata/" + $(if ($Nico) { '?nico=1' } else { '' })
+      Start-Process -FilePath $ativo
+    }
+    return
+  }
 }
 if (-not $portaExplicita -and (Test-PortaEmUso $port) -and -not (Test-NossoServico $port)) {
-  if ($env:CODE_ROOM_ALLOW_MULTI -ne '1' -and (Test-OutroCodeRoom $port)) {
-    if (Focus-JanelaExistente) { exit 0 }
-    Show-Erro "Já existe um Code Room aberto na porta $port. Use a janela que já está aberta ou encerre-o pelo ícone perto do relógio antes de abrir outro."
-    exit 1
-  }
   $livre = 4781..4799 | Where-Object { -not (Test-PortaEmUso $_) } | Select-Object -First 1
   if (-not $livre) { throw "As portas 4780 a 4799 estão ocupadas. Feche outro Code Room ou defina CODE_ROOM_PORT." }
   $port = $livre
@@ -55,14 +77,15 @@ $alreadyRunning = $false
 if (Test-Path -LiteralPath $keyFile) {
   try {
     $key = (Get-Content -LiteralPath $keyFile -Raw).Trim()
-    $state = Invoke-RestMethod -Uri "$base/api/state" -Headers @{'X-Code-Room-Key'=$key} -TimeoutSec 2
+    $null = Invoke-RestMethod -Uri "$base/api/whoami" -Headers @{'X-Code-Room-Key'=$key} -TimeoutSec 4
     $reachable = $true
     $alreadyRunning = $true
+    $state = Invoke-RestMethod -Uri "$base/api/state" -Headers @{'X-Code-Room-Key'=$key} -TimeoutSec 4
     $expected = (Get-Content -LiteralPath (Join-Path $projectRoot 'package.json') -Raw | ConvertFrom-Json).version
     if ($state.runtime.version -ne $expected) {
       Write-Host "Um Code Room da versao $($state.runtime.version) ainda esta ativo (esperado: $expected)."
       Write-Host 'Feche-o (atalho "Fechar o Code Room" ou o Gerenciador de Tarefas, processo node) e abra de novo. Nada foi encerrado automaticamente.'
-      Read-Host 'Pressione Enter para sair'
+      if ($env:CODE_ROOM_NO_PROMPT -ne '1') { Read-Host 'Pressione Enter para sair' }
       exit 1
     }
   } catch {}
@@ -79,7 +102,7 @@ if (-not $reachable) {
     if (Test-Path -LiteralPath $keyFile) {
       try {
         $key = (Get-Content -LiteralPath $keyFile -Raw).Trim()
-        $null = Invoke-RestMethod -Uri "$base/api/state" -Headers @{'X-Code-Room-Key'=$key} -TimeoutSec 1
+        $null = Invoke-RestMethod -Uri "$base/api/whoami" -Headers @{'X-Code-Room-Key'=$key} -TimeoutSec 1
         $reachable=$true; break
       } catch {}
     }
@@ -115,9 +138,13 @@ function Find-Navegador {
   $null
 }
 if ($env:CODE_ROOM_NO_BROWSER -ne '1') {
-  if ($alreadyRunning -and (Focus-JanelaExistente)) { exit 0 }
-  $url = "$base/#" + $key
+  if ($alreadyRunning -and -not $Nico -and (Focus-JanelaExistente $port)) { exit 0 }
+  $url = "$base/" + $(if ($Nico) { '?nico=1' } else { '' }) + '#' + $key
   $nav = if ($env:CODE_ROOM_JANELA -eq 'navegador') { $null } else { Find-Navegador }
   if ($nav) { Start-Process -FilePath $nav -ArgumentList @("--app=$url", '--window-size=1366,880') }
   else { Start-Process -FilePath $url }
+}
+} finally {
+  if ($guardaAdquirida) { $guardaInicio.ReleaseMutex() }
+  if ($guardaInicio) { $guardaInicio.Dispose() }
 }

@@ -54,10 +54,35 @@ export function claudeFromEvent(info, observedAt = new Date().toISOString()) {
   return windows.length ? { id: 'claude', name: 'Claude Code', plan: null, windows, observedAt, source: 'última execução do Claude Code', note: 'Valores informados pelo próprio Claude Code.' } : null;
 }
 
+export function agyFromUsage(text, observedAt = new Date().toISOString()) {
+  const windows = new Map();
+  for (const line of String(text).split(/\r?\n/)) {
+    const [group, label, pct, reset] = line.trim().split('\t');
+    const remaining = /^(\d+(?:\.\d+)?)%$/.exec(pct || '');
+    const resetMs = Date.parse(reset);
+    if (!remaining || Number(remaining[1]) > 100 || !Number.isFinite(resetMs)) continue;
+    const kind = /^Gemini Models$/i.test(group) ? 'gemini' : /^Claude and GPT models$/i.test(group) ? 'third-party' : /^Gemini 4 Argon$/i.test(group) ? 'argon' : '';
+    const period = /five hour/i.test(label) ? '5h' : /weekly/i.test(label) ? 'week' : '';
+    if (!kind || !period) continue;
+    const family = { gemini: 'Gemini', 'third-party': 'Claude e GPT', argon: 'Argon' }[kind];
+    const id = kind + ':' + period;
+    windows.set(id, win(id, family + (period === '5h' ? ' · 5 horas' : ' · Semana'), 100 - Number(remaining[1]), resetMs / 1000));
+  }
+  return windows.size ? { id: 'agy', name: 'Antigravity', windows: [...windows.values()], observedAt, source: 'Antigravity /usage' } : null;
+}
+
+let codexSnapshot = null;
 export function limitsView(store) {
-  const out = [], codex = readCodexLimits(); if (codex) out.push(codex);
+  const now = Date.now(), home = process.env.CODEX_HOME || '';
+  if (codexSnapshot?.home !== home || now - codexSnapshot.at >= 15000) {
+    codexSnapshot = { home, at: now, limits: readCodexLimits() };
+  }
+  const out = [];
+  if (codexSnapshot.limits) out.push(codexSnapshot.limits);
   const claude = store.get('settings', 'limits:claude'); if (claude?.windows?.length) out.push({ id: 'claude', name: 'Claude Code', plan: null, windows: claude.windows, observedAt: claude.observedAt, source: claude.source, note: 'Valores informados pelo próprio Claude Code.' });
+  const agy = store.get('settings', 'limits:agy');
+  if (agy?.windows?.length) out.push({ id: 'agy', name: 'Antigravity', windows: agy.windows, observedAt: agy.observedAt, source: agy.source });
   const have = new Set(out.map(o => o.id));
-  const missing = [['codex', 'Codex', 'Ainda não há leitura: rode uma tarefa do Codex.'], ['claude', 'Claude Code', 'Ainda não há leitura: rode uma tarefa do Claude ou use "Atualizar leitura".'], ['agy', 'Antigravity (Gemini)', 'Este provedor não informa limites pela linha de comando.'], ['hermes', 'Hermes (remoto)', 'Este provedor não informa limites.']].filter(([id]) => !have.has(id)).map(([id, name, why]) => ({ id, name, windows: [], observedAt: null, unavailable: why }));
+  const missing = [['codex', 'Codex', 'Ainda não há leitura: rode uma tarefa do Codex.'], ['claude', 'Claude Code', 'Ainda não há leitura: rode uma tarefa do Claude ou use "Atualizar leitura".'], ['agy', 'Antigravity (Gemini)', 'Use “Atualizar leitura do Antigravity” para consultar os limites.'], ['hermes', 'Hermes (remoto)', 'Este provedor não informa limites.']].filter(([id]) => !have.has(id)).map(([id, name, why]) => ({ id, name, windows: [], observedAt: null, unavailable: why }));
   return [...out, ...missing];
 }

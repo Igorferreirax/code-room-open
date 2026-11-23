@@ -63,14 +63,14 @@ with releases_falsas() as url_releases, Servico(falsos=(), env_extra={'CODE_ROOM
         ctx = browser.new_context(viewport={'width': 1440, 'height': 900}); pg = ctx.new_page(); errs = []; dialogs = []
         pg.on('console', lambda m: errs.append(m.text) if m.type == 'error' else None); pg.on('pageerror', lambda e: errs.append(str(e))); pg.on('dialog', lambda d: (dialogs.append(d.message), d.dismiss()))
         pg.goto(URL); pg.wait_for_selector('#rail button', timeout=10000); time.sleep(1.0)
-        check('sem versão nova conhecida: nenhuma faixa de aviso', pg.locator('.update-bar').count() == 0)
+        check('sem versão nova conhecida: nenhuma faixa de aviso', pg.locator('.update-bar:not(.notice-bar)').count() == 0)
         tab(pg, 'atualizacoes'); pg.get_by_text('Versão instalada', exact=True).wait_for()
         txt = pg.inner_text('#view'); check('Configurações › Atualizações mostra a versão e "nunca" verificado', VER in txt and 'nunca' in txt, txt[:200])
         check('o aviso de privacidade está na tela', 'nenhum dado seu, projeto ou chave é enviado' in txt)
-        pg.click('[data-act=upd-check]'); pg.wait_for_selector('.update-bar', timeout=10000); time.sleep(0.4)
-        check('Verificar agora acha a 0.9.9 e mostra a faixa de aviso', '0.9.9' in pg.inner_text('.update-bar') and VER in pg.inner_text('.update-bar'))
+        pg.click('[data-act=upd-check]'); pg.wait_for_selector('.update-bar:not(.notice-bar)', timeout=10000)
+        check('Verificar agora acha a 0.9.9 e mostra a faixa de aviso', '0.9.9' in pg.inner_text('.update-bar:not(.notice-bar)') and VER in pg.inner_text('.update-bar:not(.notice-bar)'))
 
-        pg.click('.update-bar [data-act=upd-open]'); pg.wait_for_selector('#update-dialog[open]', timeout=5000); time.sleep(0.4)
+        pg.click('.update-bar:not(.notice-bar) [data-act=upd-open]'); pg.wait_for_selector('#update-dialog[open]', timeout=5000); time.sleep(0.4)
         dtxt = pg.inner_text('#update-dialog')
         check('janela mostra as novidades como TEXTO (HTML malicioso escapado)', '<script>window.__pwned=1</script>' in dtxt and '<img src=x' in dtxt, dtxt[:300])
         check('nada da nota foi executado (sem XSS)', pg.evaluate('window.__pwned') is None and not dialogs)
@@ -96,8 +96,8 @@ with releases_falsas() as url_releases, Servico(falsos=(), env_extra={'CODE_ROOM
         check('API também recusa instalar fora do pacote Windows', 'código-fonte' in inst, inst)
 
         pg.click('[data-act=upd-close]'); time.sleep(0.3); check('Fechar fecha a janela', not pg.evaluate("document.getElementById('update-dialog').open"))
-        pg.click('.update-bar [data-act=upd-later]'); time.sleep(0.5); check('"Depois" esconde a faixa', pg.locator('.update-bar').count() == 0)
-        pg.reload(); time.sleep(1.5); check('e continua escondida depois de recarregar', pg.locator('.update-bar').count() == 0)
+        pg.click('.update-bar:not(.notice-bar) [data-act=upd-later]'); time.sleep(0.5); check('"Depois" esconde a faixa', pg.locator('.update-bar:not(.notice-bar)').count() == 0)
+        pg.reload(); time.sleep(1.5); check('e continua escondida depois de recarregar', pg.locator('.update-bar:not(.notice-bar)').count() == 0)
         tab(pg, 'atualizacoes'); check('Configurações ainda mostra que há a versão 0.9.9', 'Versão 0.9.9 disponível' in pg.inner_text('#view'))
 
         pg.click('[data-act=upd-toggle]'); pg.locator('[data-act=upd-check]').get_by_text('Verificar uma vez').wait_for(); t2 = pg.inner_text('#view'); check('Desligar a verificação: aparece "desligada" e "Verificar uma vez"', 'desligada' in t2 and 'Verificar uma vez' in t2)
@@ -113,9 +113,14 @@ with releases_falsas() as url_releases, Servico(falsos=(), env_extra={'CODE_ROOM
         ctx = browser.new_context(viewport={'width': 390, 'height': 844}, has_touch=True, is_mobile=True); pg = ctx.new_page(); errs = []
         pg.on('console', lambda m: errs.append(m.text) if m.type == 'error' else None); pg.on('pageerror', lambda e: errs.append(str(e)))
         api('updates/dismiss', {'version': ''}); pg.goto(URL); pg.wait_for_selector('#rail button', timeout=10000); time.sleep(1.0)
-        pg.evaluate("crGo('settings')"); time.sleep(0.4); pg.click('[data-act=settings-tab][data-id=atualizacoes]'); pg.get_by_text('Versão instalada', exact=True).wait_for(); pg.click('[data-act=upd-check]'); pg.wait_for_selector('.update-bar', timeout=15000); time.sleep(0.4)
-        bar = pg.locator('.update-bar').bounding_box(); check('celular: faixa cabe na tela', bar['x'] >= 0 and bar['x'] + bar['width'] <= 391, bar)
-        pg.click('.update-bar [data-act=upd-open]'); pg.wait_for_selector('#update-dialog[open]'); time.sleep(0.4); db = pg.locator('#update-dialog').bounding_box()
+        pg.evaluate("crGo('settings')"); time.sleep(0.4); pg.click('[data-act=settings-tab][data-id=atualizacoes]'); pg.get_by_text('Versão instalada', exact=True).wait_for(); pg.click('[data-act=upd-check]'); pg.wait_for_selector('.update-bar:not(.notice-bar)', timeout=15000)
+        banner = pg.locator('.update-bar:not(.notice-bar)')
+        deadline = time.monotonic() + 8
+        bar = None
+        while not bar and time.monotonic() < deadline:
+            bar = banner.bounding_box(timeout=2000)
+        check('celular: faixa cabe na tela', bool(bar and bar['x'] >= 0 and bar['x'] + bar['width'] <= 391), bar)
+        pg.click('.update-bar:not(.notice-bar) [data-act=upd-open]'); pg.wait_for_selector('#update-dialog[open]'); time.sleep(0.4); db = pg.locator('#update-dialog').bounding_box()
         check('celular: janela cabe na tela', db['x'] >= 0 and db['x'] + db['width'] <= 391, db); check('celular: sem rolagem lateral', pg.evaluate('document.documentElement.scrollWidth <= innerWidth'))
         pg.screenshot(path=os.path.join(tempfile.gettempdir(), 'upd-dialog-m.png')); check('sem erro de console (celular)', not errs, errs[:2]); ctx.close(); browser.close()
 print(f'\n{passes} verificações ok, {len(fails)} falha(s)')

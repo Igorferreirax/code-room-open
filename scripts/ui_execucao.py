@@ -5,7 +5,7 @@ O microfone é o de teste do Chrome e o reconhecimento de fala é simulado (devo
 Uso: python scripts/ui_execucao.py"""
 import json, os, sys, time
 sys.stdout.reconfigure(encoding='utf-8')
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import expect, sync_playwright
 from _servico import Servico
 
 fails, passes = [], 0
@@ -90,6 +90,25 @@ with Servico(falsos=()) as servico:
         check('aprovação: o cartão aparece em qualquer tela com o que o agente quer fazer', ok and 'npm install' in pg.inner_text('.run-appr') and 'Executor' in pg.inner_text('.run-appr'))
         pg.click('.run-appr [data-appr=always]'); pg.wait_for_timeout(800)
         check('aprovação: "Permitir sempre nesta tarefa" responde e o cartão some', decided == ['always'] and pg.locator('.run-appr').count() == 0, decided)
+
+        # --- abrir a conversa pelo atalho global, sem iniciar a voz ---
+        if pg.locator('#chat').is_visible():
+            pg.click('#chat [data-act=chat-min]')
+        pg.bring_to_front()
+        expect(pg.locator('#chat')).to_be_hidden()
+        check('atalho do Nico chega pelo serviço', api('nico/open', {}) == {'ok': True})
+        expect(pg.locator('#chat')).to_be_visible(timeout=8000)
+        expect(pg.locator('#mission')).to_be_focused()
+        check('atalho do Nico abre o chat sem iniciar o microfone',
+              pg.locator('#nico-voice-overlay').count() == 0 and pg.input_value('#target') == 'assistant')
+        fresh = browser.new_context(viewport={'width': 1440, 'height': 900})
+        fresh.add_init_script(FAKE_SR)
+        new_page = fresh.new_page()
+        new_page.goto(f'{servico.base}/?nico=1#{key}')
+        expect(new_page.locator('#chat')).to_be_visible(timeout=12000)
+        check('abrir o Nico pelo atalho com o Code Room fechado inicia direto na conversa',
+              'nico=1' not in new_page.url and new_page.title().endswith(f'Code Room · {servico.port}'))
+        fresh.close()
 
         # --- opção irrestrito no agente ---
         check('agente: o formulário tem a opção de modo irrestrito', pg.locator('input[name=unrestricted]').count() == 1)

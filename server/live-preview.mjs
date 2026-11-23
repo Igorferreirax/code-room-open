@@ -2,10 +2,10 @@
 // 100% local: nunca faz conexões externas; só inspeciona 127.0.0.1 e arquivos dentro da pasta do projeto autorizado.
 import http from 'node:http';
 import net from 'node:net';
-import { readdir, readFile } from 'node:fs/promises';
-import { extname, join, relative, sep } from 'node:path';
+import { readdir, readFile, realpath } from 'node:fs/promises';
+import { extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
-export const COMMON_DEV_PORTS = [3000, 3001, 3210, 4000, 4173, 4321, 5000, 5173, 5174, 5500, 8000, 8080, 8888];
+export const COMMON_DEV_PORTS = [3000, 3001, 3002, 3210, 4000, 4173, 4321, 5000, 5173, 5174, 5500, 8000, 8080, 8888];
 
 const PORT_HINT = {
   3000: 'App / Next / Remotion',
@@ -123,6 +123,50 @@ export function localPortFrameable(port, { timeout = 2500 } = {}) {
     req.on('error', () => done(false));
     req.end();
   });
+}
+
+// Lê apenas o contrato de seleção do Studio, na porta local da guia aberta.
+async function studioJson(port, route) {
+  const response = await fetch(`http://127.0.0.1:${port}${route}`, {
+    redirect: 'error', signal: AbortSignal.timeout(1500), headers: { accept: 'application/json' },
+  });
+  if (!response.ok || !response.headers.get('content-type')?.includes('application/json')) {
+    await response.body?.cancel();
+    return null;
+  }
+  const chunks = [];
+  let bytes = 0;
+  for await (const chunk of response.body) {
+    bytes += chunk.length;
+    if (bytes > 128 * 1024) return null;
+    chunks.push(chunk);
+  }
+  return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+}
+
+export async function studioSelection(port, studioId, root) {
+  try {
+    const { projects } = await studioJson(port, '/api/projects') || {};
+    if (!Array.isArray(projects)) return null;
+    const normalized = path => process.platform === 'win32' ? resolve(path).toLowerCase() : resolve(path);
+    const expected = new Set([normalized(root), normalized(await realpath(root))]);
+    const matching = [];
+    for (const p of projects.slice(0, 50)) {
+      if (typeof p?.id !== 'string' || !p.id || p.id.length > 150 || /^\.{1,2}$/.test(p.id)
+        || (studioId && p.id !== studioId) || typeof p.dir !== 'string' || !isAbsolute(p.dir)) continue;
+      if (expected.has(normalized(p.dir))) matching.push(p.id);
+    }
+    if (matching.length !== 1) return null;
+    studioId = matching[0];
+    const { selection } = await studioJson(port, `/api/projects/${encodeURIComponent(studioId)}/selection`) || {};
+    const composition = String(selection?.compositionPath || '').replaceAll('\\', '/');
+    if (selection?.schemaVersion !== 1 || selection.projectId !== studioId || !Number.isFinite(selection.currentTime)
+      || selection.currentTime < 0 || selection.currentTime > 86400
+      || !/^[\p{L}\p{N} _./-]{1,180}\.html?$/iu.test(composition)
+      || composition.startsWith('/') || composition.split('/').includes('..')) return null;
+    const id = selection.target?.hfId || '';
+    return { composition, time: selection.currentTime, target: /^[\w.-]{1,100}$/.test(id) ? id : '' };
+  } catch { return null; }
 }
 
 export function proxyLocalPort(req, res, { port, subPath = '/', search = '', proxyPrefix, excludePort = 4780, csp = '' }) {

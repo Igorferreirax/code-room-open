@@ -2,7 +2,7 @@
 a resposta chegando e o estado final. Usa um agente falso (processo real, sem gastar cota). Servidor temporário isolado.
 Uso: python scripts/ui_live.py"""
 import time
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import expect, sync_playwright
 from _servico import Servico
 
 fails, passes = [], 0
@@ -26,7 +26,7 @@ with Servico(copiar_app=True, nome_projeto='proj', timeout_api=40,
         browser = pw.chromium.launch(channel='chrome', headless=True)
         page = browser.new_context(viewport={'width': 1440, 'height': 900}).new_page(); errors = []
         page.on('pageerror', lambda e: errors.append(str(e))); page.on('console', lambda m: errors.append(m.text) if m.type == 'error' else None)
-        page.goto(f'{servico.base}/?v=1#{key}'); page.wait_for_selector('#rail button', timeout=8000); page.wait_for_timeout(800)
+        page.goto(f'{servico.base}/?v=1#{key}', wait_until='domcontentloaded', timeout=40000); page.wait_for_selector('#rail button', timeout=8000); page.wait_for_timeout(800)
         page.evaluate("crGo('room')"); page.wait_for_selector('[data-act=agent]', timeout=8000); page.wait_for_timeout(500)
         # abre o chat direto no agente (pelo menu de clique do agente → gaveta → missão)
         card = page.locator('[data-act=agent]', has_text='Lia Ao Vivo').first
@@ -120,11 +120,21 @@ with Servico(copiar_app=True, nome_projeto='proj', timeout_api=40,
         for _ in range(120):
             if sum(1 for r in api('state')['runs'] if r['status'] in ('completed', 'failed', 'cancelled')) >= 20: break
             time.sleep(0.5)
-        page.evaluate("crGo('tasks')"); page.wait_for_timeout(300); page.evaluate("crGo('room')"); page.wait_for_selector('.activity-card .activity-list li', timeout=8000); page.wait_for_timeout(600)
-        box = page.locator('.activity-card').bounding_box(); lst = page.locator('.activity-card .activity-list')
-        check('atividade: o cartão não estica (altura máxima)', box['height'] < 470, box)
-        check('atividade: cada atividade cabe em uma linha só', all(h < 50 for h in page.eval_on_selector_all('.activity-card .activity-list li', 'els => els.map(e => e.getBoundingClientRect().height)')))
-        check('atividade: tem mais itens do que cabem e a lista rola por dentro', page.locator('.activity-card .activity-list li').count() >= 15 and lst.evaluate('e => e.scrollHeight > e.clientHeight + 5'))
+        page.evaluate("crGo('tasks')")
+        page.evaluate("crGo('room')")
+        lst = page.locator('.activity-card .activity-list')
+        expect(lst.locator('li')).to_have_count(20, timeout=18000)
+        metrics = page.evaluate('''() => {
+            const card = document.querySelector('.activity-card');
+            const list = card?.querySelector('.activity-list');
+            if (!list || list.children.length !== 20) return null;
+            return {height: card.getBoundingClientRect().height, content: list.scrollHeight, visible: list.clientHeight,
+                    rows: Array.from(list.children, row => row.getBoundingClientRect().height)};
+        }''')
+        check('atividade: o cartão não estica (altura máxima)', bool(metrics and 0 < metrics['height'] < 470), metrics)
+        check('atividade: cada atividade cabe em uma linha só', bool(metrics and all(0 < h < 50 for h in metrics['rows'])))
+        check('atividade: tem mais itens do que cabem e a lista rola por dentro',
+              bool(metrics and metrics['content'] > metrics['visible'] + 5), metrics)
         check('atividade: a página não ficou gigante', page.evaluate('document.documentElement.scrollHeight') < 1900, page.evaluate('document.documentElement.scrollHeight'))
         # fechar o chat para de acompanhar
         if page.is_visible('#chat'): page.click('[data-act=chat-min]'); page.wait_for_timeout(400)

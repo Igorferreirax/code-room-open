@@ -4,7 +4,7 @@ import { createTask, transition } from './tasks.mjs';
 import { emptyContext, mayShare } from './context.mjs';
 import { planPrompt, parsePlan, validatePlan } from './supervisor.mjs';
 import { qaSummaryBadge } from './quality-gates.mjs';
-import { getPolicy } from './alethe-playbook.mjs';
+import { getPolicy, policyPromptLine } from './alethe-playbook.mjs';
 
 const STOP_RE = /SEM PEND[ÊE]NCIAS|VEREDITO:\s*APROVADO/i, DEFAULT_HOPS = 3;
 export const ROLES = ['desenvolvedor', 'revisor', 'editor', 'pesquisador', 'financeiro', 'operacoes', 'supervisor'];
@@ -46,18 +46,21 @@ export class Orchestrator {
     if (existing) return { flow: existing, duplicate: true };
     const project = this.store.get('projects', input.projectId), team = this.store.get('teams', input.teamId);
     if (!project || !team) throw new Error('Escolha projeto e equipe.');
-    const reviewer = team.members.find(m => m.role === 'revisor'), dev = team.members.find(m => m.role === 'desenvolvedor') || team.members.find(m => m.role !== 'revisor') || team.members[0];
+    const dev = team.members.find(m => m.role === 'desenvolvedor') || team.members.find(m => m.role !== 'revisor') || team.members[0];
     if (!dev) throw new Error('A equipe está vazia: adicione pelo menos um agente.');
+    const reviewer = team.members.find(m => m.role === 'revisor' && m.agentId !== dev.agentId);
     const wantsReview = input.skipReview !== true && (input.review === true || input.skipReview === false || getPolicy(this.store).careful);
-    const skipReview = !reviewer || reviewer === dev || !wantsReview;
+    const skipReview = !reviewer || !wantsReview;
     for (const m of (skipReview ? [dev] : [dev, reviewer])) if (!mayShare(project.area || 'Geral', this.store.get('agents', m.agentId).room)) throw new Error('Projeto financeiro: o agente não é do ambiente financeiro.');
     const common = { projectId: project.id, criteria: input.criteria || [], limits: input.limits };
     const flow = { id: randomUUID(), kind: 'sequential', requestId, projectId: project.id, teamId: team.id, objective: String(input.objective || '').trim(), criteria: common.criteria, round: 1, maxReviewRounds: skipReview ? 0 : Math.min(3, Math.max(1, Math.trunc(input.maxReviewRounds) || 1)), taskIds: [], status: 'running', verdict: skipReview ? 'approved' : null, createdAt: now() };
     if (!flow.objective) throw new Error('Objetivo obrigatório.');
-    this.store.put('projects', { ...project, teamIds: [...new Set([...this.projectTeamIds(project), team.id])] });
-    const t1 = createTask(this.store, { ...common, requestId: `${requestId}:dev:1`, agentId: dev.agentId, objective: flow.objective, inputs: input.inputs, flowId: flow.id, step: 'dev' }).task;
-    flow.taskIds = skipReview ? [t1.id] : [t1.id, this.reviewTask(flow, t1, reviewer.agentId, 1).id];
-    this.store.put('flows', flow);
+    this.store.transaction(() => {
+      this.store.put('projects', { ...project, teamIds: [...new Set([...this.projectTeamIds(project), team.id])] });
+      const t1 = createTask(this.store, { ...common, requestId: `${requestId}:dev:1`, agentId: dev.agentId, objective: flow.objective, inputs: input.inputs, flowId: flow.id, step: 'dev' }).task;
+      flow.taskIds = skipReview ? [t1.id] : [t1.id, this.reviewTask(flow, t1, reviewer.agentId, 1).id];
+      this.store.put('flows', flow);
+    });
     this.pump();
     return { flow, duplicate: false };
   }
@@ -91,6 +94,8 @@ export class Orchestrator {
   attemptAnswer(task) { return task.result?.attemptId ? this.store.get('runs', task.result.attemptId)?.answer || '' : ''; }
 
   onFinal(task) {
+    // Respostas de consulta do Nico viram cartões de proposta no chat. A fila de delegação é dos agentes.
+    if (task.agent?.internal && task.agent.mode === 'read') return;
     if (task.status === 'completed' && task.kind === 'work' && !task.batchId && String(task.objective || '').includes('[CONTAS PARA POSTAR')) { try { this.social?.proposePosts(task, this.attemptAnswer(task)).catch(() => {}); } catch {} }   // propostas de postagem do agente (+conta): só viram post se a pessoa aprovar
     if (task.status === 'completed' && task.kind === 'work' && !task.batchId) {
       try {
@@ -120,7 +125,13 @@ export class Orchestrator {
         const handoff = this.createHandoff({ from: task, to: next, type: task.step === 'review' ? 'revisao' : 'entrega', summary: task.step === 'review' ? this.attemptAnswer(task) : task.result.summary, files: (task.result.deliverables.files || []).filter(f => f.change !== 'deleted') });
         if (handoff.blocked) transition(this.store, next, 'blocked', { reason: handoff.blocked });
       }
-      if (flow.kind === 'sequential' && task.step === 'review') this.afterReview(flow, task);
+      if (flow.kind === 'sequential' && task.step === 'review') {
+        try { this.afterReview(flow, task); }
+        catch (e) {
+          this.store.put('flows', { ...this.store.get('flows', flow.id), verdict: verdictOf(this.attemptAnswer(task)) });
+          this.store.event(task.id, { type: 'diagnostic', text: `Não foi possível iniciar a próxima rodada de revisão: ${e.message}`, at: now() });
+        }
+      }
     }
     const f = this.refreshFlow(flow.id);
     if (f.status !== 'running' && String(f.requestId || '').startsWith('routine:') && !f.notifiedAt) {   // rotina com equipe: avisa uma vez, com a última entrega do desenvolvedor
@@ -163,15 +174,19 @@ export class Orchestrator {
   // Rejeitado e ainda dentro do limite → uma nova rodada (correção + revisão). Fora do limite → fim, com o veredito registrado.
   afterReview(flow, review) {
     flow.verdict = verdictOf(this.attemptAnswer(review));
-    if (flow.verdict === 'rejected' && flow.round < flow.maxReviewRounds) {
-      const team = this.store.get('teams', flow.teamId);
-      const dev = team.members.find(m => m.role === 'desenvolvedor'), reviewer = team.members.find(m => m.role === 'revisor');
-      flow.round += 1;
-      const fix = createTask(this.store, { projectId: flow.projectId, requestId: `${flow.requestId}:dev:${flow.round}`, agentId: dev.agentId, dependsOn: [review.id], flowId: flow.id, step: 'dev', handoffFrom: review.id, criteria: flow.criteria, objective: `Corrija a entrega conforme a revisão recebida (rodada ${flow.round}). Objetivo original: ${flow.objective}` }).task;
-      const again = this.reviewTask(flow, fix, reviewer.agentId, flow.round);
-      flow.taskIds.push(fix.id, again.id); flow.verdict = null;
-    }
-    this.store.put('flows', flow);
+    this.store.transaction(() => {
+      if (flow.verdict === 'rejected' && flow.round < flow.maxReviewRounds) {
+        // Preserve as atribuições aprovadas desta missão mesmo se a equipe for alterada.
+        const dev = this.store.get('tasks', review.handoffFrom)?.agent;
+        const reviewer = review.agent;
+        if (!dev || !reviewer) { this.store.put('flows', flow); return; }
+        flow.round += 1;
+        const fix = createTask(this.store, { projectId: flow.projectId, requestId: `${flow.requestId}:dev:${flow.round}`, agentId: dev.id, dependsOn: [review.id], flowId: flow.id, step: 'dev', handoffFrom: review.id, criteria: flow.criteria, objective: `Corrija a entrega conforme a revisão recebida (rodada ${flow.round}). Objetivo original: ${flow.objective}` }).task;
+        const again = this.reviewTask(flow, fix, reviewer.id, flow.round);
+        flow.taskIds.push(fix.id, again.id); flow.verdict = null;
+      }
+      this.store.put('flows', flow);
+    });
   }
   refreshFlow(id) {
     const flow = this.store.get('flows', id);
@@ -215,7 +230,7 @@ export class Orchestrator {
     if (existing) return { plan: existing, duplicate: true };
     const agents = this.planAgents(project);
     if (!agents.some(a => a.id === sup.id)) throw new Error('Traga o Supervisor para este projeto antes de pedir um plano.');
-    const task = createTask(this.store, { projectId, requestId: `${requestId}:plan`, agentId: supervisorId, kind: 'plan', objective: planPrompt({ request, agents, project }), limits: { timeoutMs: 5 * 60 * 1000 } }).task;
+    const task = createTask(this.store, { projectId, requestId: `${requestId}:plan`, agentId: supervisorId, kind: 'plan', objective: planPrompt({ request, agents, project, routing: project.area === 'Financeiro' ? '' : policyPromptLine(this.store, new Set(agents.map(a => a.provider))) }), limits: { timeoutMs: 5 * 60 * 1000 } }).task;
     const plan = this.store.put('plans', { id: randomUUID(), requestId, taskId: task.id, projectId, supervisorId, request, autoAccept, status: 'planning', errors: [], plan: null, flowId: null, createdAt: now() });
     this.pump();
     return { plan, duplicate: false };
@@ -246,18 +261,23 @@ export class Orchestrator {
     if (!rec) throw new Error('Plano não encontrado.');
     if (rec.status !== 'proposed') throw new Error(`O plano está ${rec.status}; só planos validados e propostos podem ser aceitos.`);
     const project = this.store.get('projects', rec.projectId); if (!project) throw new Error('O projeto do plano não existe mais.');
-    const allowed = new Set(this.planAgents(project).map(a => a.id));
+    const agents = this.planAgents(project), allowed = new Set(agents.map(a => a.id));
     if ((rec.plan?.steps || []).some(s => !allowed.has(s.agentId))) throw new Error('Um agente do plano não está mais ligado ou disponível neste projeto. Gere o plano de novo.');
+    const checked = validatePlan(rec.plan, { agents, project, available: c => this.moduleAvailable(c) });
+    if (!checked.ok) throw new Error(checked.errors.join(' '));
+    const { steps } = checked.plan;
     const flow = { id: randomUUID(), kind: 'supervised', requestId: `${rec.requestId}:flow`, projectId: rec.projectId, planId: rec.id, objective: rec.request, taskIds: [], status: 'running', verdict: null, createdAt: now() };
-    const ids = new Map();
-    for (const s of rec.plan.steps) {
-      const t = createTask(this.store, { projectId: rec.projectId, requestId: `${rec.requestId}:step:${s.id}`, agentId: s.agentId, objective: s.objective, criteria: s.criteria, dependsOn: s.dependsOn.map(d => ids.get(d)), flowId: flow.id, step: s.id }).task;
-      ids.set(s.id, t.id); flow.taskIds.push(t.id);
-    }
-    // Quem depende de uma entrega recebe o resumo e os arquivos dela.
-    for (const s of rec.plan.steps) if (s.dependsOn.length) { const t = this.store.get('tasks', ids.get(s.id)); t.handoffFromAll = s.dependsOn.map(d => ids.get(d)); this.store.put('tasks', t); }
-    this.store.put('flows', flow);
-    Object.assign(rec, { status: 'accepted', flowId: flow.id }); this.store.put('plans', rec);
+    this.store.transaction(() => {
+      const ids = new Map();
+      for (const s of steps) {
+        const t = createTask(this.store, { projectId: rec.projectId, requestId: `${rec.requestId}:step:${s.id}`, agentId: s.agentId, objective: s.objective, criteria: s.criteria, dependsOn: s.dependsOn.map(d => ids.get(d)), flowId: flow.id, step: s.id }).task;
+        ids.set(s.id, t.id); flow.taskIds.push(t.id);
+      }
+      // Quem depende de uma entrega recebe o resumo e os arquivos dela.
+      for (const s of steps) if (s.dependsOn.length) { const t = this.store.get('tasks', ids.get(s.id)); t.handoffFromAll = s.dependsOn.map(d => ids.get(d)); this.store.put('tasks', t); }
+      this.store.put('flows', flow);
+      Object.assign(rec, { status: 'accepted', flowId: flow.id }); this.store.put('plans', rec);
+    });
     this.pump();
     return { plan: rec, flow };
   }

@@ -3,7 +3,7 @@
 # Quem inicia é o start.ps1. Só existe um ícone por Code Room (se já houver, este processo sai na hora).
 # O ícone some sozinho quando o serviço deixa de responder, então nunca sobra um ícone "fantasma".
 # Usa CODE_ROOM_DATA e CODE_ROOM_PORT do ambiente (o start.ps1 já deixa definidos).
-param([int]$IntervaloSeg = 10, [int]$FalhasMax = 3)
+param([int]$IntervaloSeg = 10, [int]$FalhasMax = 3, [switch]$SemVozGlobal)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 $port = [int]$env:CODE_ROOM_PORT
@@ -29,6 +29,7 @@ $ni.Icon = if (Test-Path -LiteralPath $iconPath) { New-Object System.Drawing.Ico
 $menu = New-Object System.Windows.Forms.ContextMenuStrip
 $statusItem = New-Object System.Windows.Forms.ToolStripMenuItem('Code Room · ativo'); $statusItem.Enabled = $false; [void]$menu.Items.Add($statusItem)
 [void]$menu.Items.Add('-')
+$nicoItem = $menu.Items.Add('Conversar com o Nico (Ctrl+Alt+N)')
 $abrir = $menu.Items.Add('Abrir o Code Room'); $abrir.Font = New-Object System.Drawing.Font($abrir.Font, [System.Drawing.FontStyle]::Bold)
 [void]$menu.Items.Add('-')
 $inicio = New-Object System.Windows.Forms.ToolStripMenuItem('Iniciar com o Windows'); $inicio.CheckOnClick = $true; [void]$menu.Items.Add($inicio)
@@ -36,6 +37,7 @@ $inicio = New-Object System.Windows.Forms.ToolStripMenuItem('Iniciar com o Windo
 $fechar = $menu.Items.Add('Fechar o Code Room')
 $ni.ContextMenuStrip = $menu
 
+$nicoItem.add_Click({ Invoke-AbrirNico })
 $abrir.add_Click({ Invoke-Script 'start.ps1' })
 $ni.add_DoubleClick({ Invoke-Script 'start.ps1' })
 $ni.add_BalloonTipClicked({ Invoke-Script 'start.ps1' })
@@ -90,6 +92,18 @@ function Update-StatusBandeja {
 # tela do Code Room (ou a mini-janela do Nico); aqui só ligamos/desligamos e colamos o resultado.
 $script:vozId = $null; $script:vozEsperando = $null; $script:vozAte = [DateTime]::MinValue
 function Get-Chave { $kf = Join-Path $env:CODE_ROOM_DATA 'access.key'; if (Test-Path -LiteralPath $kf) { (Get-Content -LiteralPath $kf -Raw).Trim() } else { $null } }
+function Invoke-AbrirNico {
+  try {
+    if ([CrNicoMesa]::Restaurar()) {
+      $k = Get-Chave
+      if ($k) {
+        $null = Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:$port/api/nico/open" -Headers @{ 'X-Code-Room-Key' = $k } -ContentType 'application/json' -Body '{}' -TimeoutSec 2
+        return
+      }
+    }
+  } catch {}
+  Invoke-Script 'start.ps1' @('-Nico')
+}
 function Send-TextoNoFoco([string]$t) {
   if (-not $t) { return }
   $antes = $null; try { if ([System.Windows.Forms.Clipboard]::ContainsText()) { $antes = [System.Windows.Forms.Clipboard]::GetText() } } catch {}
@@ -130,10 +144,14 @@ using System.Windows.Forms;
 public class CrHotKeyWin : NativeWindow {
   [DllImport("user32.dll")] public static extern bool RegisterHotKey(IntPtr hWnd, int id, uint mod, uint vk);
   [DllImport("user32.dll")] public static extern bool UnregisterHotKey(IntPtr hWnd, int id);
-  public event Action Pressed;
+  public event Action VoicePressed;
+  public event Action NicoPressed;
   public CrHotKeyWin() { CreateHandle(new CreateParams()); }
   protected override void WndProc(ref Message m) {
-    if (m.Msg == 0x0312 && Pressed != null) Pressed();
+    if (m.Msg == 0x0312) {
+      if (m.WParam.ToInt32() == 1 && VoicePressed != null) VoicePressed();
+      if (m.WParam.ToInt32() == 2 && NicoPressed != null) NicoPressed();
+    }
     base.WndProc(ref m);
   }
 }
@@ -141,14 +159,21 @@ public class CrHotKeyWin : NativeWindow {
 $hk = $null
 try {
   $hk = New-Object CrHotKeyWin
-  $hk.add_Pressed({ Invoke-NicoVoz })
-  [void][CrHotKeyWin]::RegisterHotKey($hk.Handle, 1, 0x4006, 0x20) # Ctrl+Shift+Espaço
+  $hk.add_NicoPressed({ Invoke-AbrirNico })
+  if (-not [CrHotKeyWin]::RegisterHotKey($hk.Handle, 2, 0x4003, 0x4E)) { $nicoItem.Text = 'Conversar com o Nico' }
+  if (-not $SemVozGlobal) {
+    $hk.add_VoicePressed({ Invoke-NicoVoz })
+    [void][CrHotKeyWin]::RegisterHotKey($hk.Handle, 1, 0x4006, 0x20) # Ctrl+Shift+Espaço
+  }
 } catch {}
 
 # Nico flutuante do Windows (aparece quando o Code Room é minimizado).
 try { . (Join-Path $PSScriptRoot 'nico-flutuante.ps1') } catch {}
-try { . (Join-Path $PSScriptRoot 'nico-voz.ps1') } catch { $ni.ShowBalloonTip(4000, 'Nico', "A voz segurando Ctrl direito não iniciou: $($_.Exception.Message)", [System.Windows.Forms.ToolTipIcon]::Warning) }
-
+if (-not $SemVozGlobal) {
+  try { . (Join-Path $PSScriptRoot 'nico-voz.ps1') } catch { $ni.ShowBalloonTip(4000, 'Nico', "A voz segurando Ctrl direito não iniciou: $($_.Exception.Message)", [System.Windows.Forms.ToolTipIcon]::Warning) }
+}
+
+
 $falhas = 0
 $timer = New-Object System.Windows.Forms.Timer
 $timer.Interval = [Math]::Max(1, $IntervaloSeg) * 1000
@@ -159,4 +184,4 @@ $timer.add_Tick({
 $ni.Visible = $true
 $timer.Start()
 try { [System.Windows.Forms.Application]::Run() }
-finally { try { [CrVozSegurar]::Parar() } catch {}; if ($hk) { try { [void][CrHotKeyWin]::UnregisterHotKey($hk.Handle, 1); $hk.DestroyHandle() } catch {} }; $timer.Stop(); $ni.Visible = $false; $ni.Dispose(); $mutex.ReleaseMutex(); $mutex.Dispose() }
+finally { try { [CodeRoom.IconeJanela]::Close() } catch {}; try { [CrVozSegurar]::Parar() } catch {}; if ($hk) { try { [void][CrHotKeyWin]::UnregisterHotKey($hk.Handle, 1); [void][CrHotKeyWin]::UnregisterHotKey($hk.Handle, 2); $hk.DestroyHandle() } catch {} }; $timer.Stop(); $ni.Visible = $false; $ni.Dispose(); $mutex.ReleaseMutex(); $mutex.Dispose() }

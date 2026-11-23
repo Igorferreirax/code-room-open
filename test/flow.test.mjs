@@ -137,6 +137,12 @@ test('supervisor: o backend valida o plano e recusa tudo que o modelo não pode 
   const step = (o = {}) => ({ id: 's1', agentId: 'dev', objective: 'fazer', ...o });
   const good = validatePlan({ mode: 'plan', steps: [step(), step({ id: 's2', agentId: 'rev', dependsOn: ['s1'], requires: ['review'] })] }, ctx);
   assert.equal(good.ok, true); assert.equal(good.plan.steps[1].dependsOn[0], 's1');
+  const reversed = validatePlan({ mode: 'plan', steps: [step({ id: 's2', dependsOn: ['s1'] }), step()] }, ctx);
+  assert.equal(reversed.ok, true);
+  assert.deepEqual(reversed.plan.steps.map(s => s.id), ['s1', 's2']);
+  const malformed = validatePlan({ mode: 'direct', steps: [step({ dependsOn: {}, requires: false })] }, ctx);
+  assert.equal(malformed.ok, false);
+  assert.match(malformed.errors.join(' '), /dependências inválidas.*capacidades inválidas/);
   const bad = (plan, re) => { const r = validatePlan(plan, ctx); assert.equal(r.ok, false); assert.match(r.errors.join(' | '), re); };
   bad({ mode: 'plan', steps: [step({ agentId: 'fantasma' }), step({ id: 's2' })] }, /agente inexistente/);
   bad({ mode: 'plan', steps: [step({ mode: 'write', sandbox: 'danger-full-access' }), step({ id: 's2' })] }, /campos não permitidos \(mode, sandbox\)/);

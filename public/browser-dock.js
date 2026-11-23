@@ -24,6 +24,15 @@ export function adaptPreviewUrl(rawUrl, currentHost = location.hostname) {
   }
 }
 
+export function sshTunnelCommand({ host, local, remote }) {
+  host = String(host || '').trim();
+  const port = value => /^\d{1,5}$/.test(String(value)) ? Number(value) : 0;
+  local = port(local); remote = port(remote);
+  const hostname = /^(?:[A-Za-z0-9][A-Za-z0-9._-]{0,63}@)?[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$/;
+  if (!hostname.test(host) || host.includes('..') || !local || local > 65535 || !remote || remote > 65535) return '';
+  return `ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:${local}:127.0.0.1:${remote} -- ${host}`;
+}
+
 export function createBrowserManager({ api, getCtx, notify, onStateChange = () => {}, onTweak = null }) {
   // Prévias do projeto (/live, /lp) abrem pela ORIGEM DEDICADA da prévia (outra porta), nunca pela origem do painel:
   // assim a página do projeto não alcança a sessão do painel nem a API. Sem a origem dedicada, o servidor manda em sandbox.
@@ -51,8 +60,16 @@ export function createBrowserManager({ api, getCtx, notify, onStateChange = () =
     try {
       const url = new URL(tab?.orig || (/^https?:/i.test(tab?.url || '') ? tab.url : ''));
       if (!['localhost', '127.0.0.1'].includes(url.hostname) || !url.port || Number(url.port) === Number(location.port)) return null;
-      return { address: url.origin + url.pathname };
+      return { address: url.origin + url.pathname + url.hash };
     } catch { return null; }
+  }
+  async function readStudioSelection(tab) {
+    const ref = previewReference(tab);
+    if (!ref?.address || !projectId()) return null;
+    const source = new URL(tab.orig || tab.url, location.origin);
+    const route = /^#\/?project\/([^/?#]+)/.exec(source.hash);
+    const params = new URLSearchParams({ projectId: projectId(), port: new URL(ref.address).port, studioId: route ? decodeURIComponent(route[1]) : '' });
+    return (await api('browser/studio-selection?' + params))?.selection || null;
   }
   function reviewFields(form) {
     return { scene: form.elements.scene.value.trim(), time: form.elements.time.value.trim(), region: form.elements.region.value.trim() };
@@ -210,6 +227,18 @@ export function createBrowserManager({ api, getCtx, notify, onStateChange = () =
         ${localPorts.length ? `<div class="bd-cards">${localPorts.map(p => `<button type="button" class="bd-card" data-bd="open-page" data-url="${esc(p.localUrl ? adaptPreviewUrl(p.localUrl) : p.proxyUrl)}" data-title=":${p.port} · ${esc(p.label)}"><span class="bd-kind port">⚡ :${p.port}</span><b>${esc(p.label)}</b><small>127.0.0.1:${p.port} (ao vivo)</small></button>`).join('')}</div>`
         : '<p class="small muted">Nenhum servidor dev detectado nas portas comuns (3000, 3210, 5173, 8080…). Você pode digitar qualquer porta ou endereço na barra acima.</p>'}
       </div>
+      ${['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname) && pj?.area !== 'Financeiro' ? `
+      <div class="bd-sec"><details><summary>Conectar porta remota (SSH)</summary>
+        <form class="bd-ssh">
+          <label>Servidor <input name="host" maxlength="320" placeholder="usuario@servidor" required></label>
+          <label>Porta local <input name="local" type="number" min="1024" max="65535" required></label>
+          <label>Porta remota <input name="remote" type="number" min="1" max="65535" required></label>
+          <button class="btn sm">Gerar comando</button>
+          <p class="small muted">Execute no terminal e mantenha a sessão aberta. A prévia usa a porta local.</p>
+          <input name="command" aria-label="Comando SSH" readonly hidden>
+          <button type="button" class="btn sm outline" data-bd="open-tunnel" hidden>Abrir porta local</button>
+        </form>
+      </details></div>` : ''}
     </div>`;
   }
 
@@ -367,6 +396,7 @@ export function createBrowserManager({ api, getCtx, notify, onStateChange = () =
     else if (act === 'sel-tab') { activeId = b.dataset.id; mountAll(); }
     else if (act === 'close-tab') closeTab(b.dataset.id);
     else if (act === 'reload') reloadTab();
+    else if (act === 'open-tunnel' && b.dataset.port) void openUrl(`http://127.0.0.1:${b.dataset.port}/`);
     else if (act === 'close-dock') toggleDock(false);
     else if (act === 'expand') { expanded = !expanded; mountAll(); }
     else if (act === 'vp') { const cur = activeTab(); if (cur) { cur.viewport = b.dataset.vp; mountAll(); } }
@@ -387,15 +417,34 @@ export function createBrowserManager({ api, getCtx, notify, onStateChange = () =
     else if (act === 'open-page') openUrl(b.dataset.url, { title: b.dataset.title || '', viewport: b.dataset.vp || null, openDock: !b.closest('#browser-room-slot') });
   });
 
-  document.addEventListener('submit', e => {
+  document.addEventListener('submit', async e => {
+    const tunnel = e.target.closest?.('.bd-ssh');
+    if (tunnel) {
+      e.preventDefault(); e.stopImmediatePropagation();
+      const fields = Object.fromEntries(new FormData(tunnel));
+      const command = sshTunnelCommand(fields);
+      if (!command || Number(fields.local) === Number(location.port || 80)) return notify('Confira o servidor e escolha outra porta local.', true);
+      tunnel.elements.command.value = command;
+      tunnel.elements.command.hidden = false;
+      tunnel.elements.command.select();
+      const button = tunnel.querySelector('[data-bd="open-tunnel"]');
+      button.dataset.port = fields.local; button.hidden = false;
+      return;
+    }
     const tw = e.target.closest?.('.bd-tweak');
     if (tw) {
       e.preventDefault(); e.stopImmediatePropagation();
       const inp = tw.querySelector('.bd-tweak-in'), note = inp?.value.trim() || '';
       const cur = activeTab();
       if (!note || !cur?.url || cur.projectId !== projectId()) return;
-      const review = reviewFields(tw);
-      if (!onTweak?.({ page: previewReference(cur)?.page, title: cur.title, viewport: cur.viewport || 'desktop', note, ...review })) return;
+      const review = reviewFields(tw), pid = projectId(), tabUrl = cur.url;
+      const button = tw.querySelector('[type=submit]');
+      button.disabled = true;
+      const studio = await readStudioSelection(cur).catch(() => null);
+      button.disabled = false;
+      if (pid !== projectId() || activeTab() !== cur || cur.url !== tabUrl || !tw.isConnected || tw.hidden) return;
+      if (!onTweak?.({ page: studio?.composition || previewReference(cur)?.page, title: cur.title, viewport: cur.viewport || 'desktop', note,
+        scene: review.scene || studio?.target, time: review.time || (studio ? `${studio.time.toFixed(3)} s (seleção do HyperFrames)` : ''), region: review.region })) return;
       tweakOpen = false; if (inp) inp.value = ''; mountAll();
       return;
     }
