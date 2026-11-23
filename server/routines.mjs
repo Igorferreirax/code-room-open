@@ -35,7 +35,8 @@ export function validateRoutine(input, old = null) {
   if (!['agent', 'team', 'recipe'].includes(target.type) || typeof target.id !== 'string') throw new Error('Escolha um agente, uma equipe ou uma receita.');
   const attempts = Number.isInteger(input.attempts) ? Math.min(3, Math.max(1, input.attempts)) : 1;
   const dv = input.deliver === undefined ? (old?.deliver || {}) : (input.deliver || {}), deliver = { telegram: dv.telegram === true, email: dv.email === true };   // onde o resultado chega além do Code Room
-  return { id: old?.id || randomUUID(), name, description: text(input.description, 300, 'Descrição', false), projectId: text(input.projectId, 100, 'Projeto'), target: { type: target.type, id: target.id }, objective, criteria: (input.criteria || []).slice(0, 12).map(c => text(c, 500, 'Critério')), trigger, overlap: 'skip_if_running', attempts, deliver, status: old?.status || (trigger.type === 'manual' ? 'ready' : 'active'), lastSlot: old?.lastSlot || null, history: old?.history || [], createdAt: old?.createdAt || new Date().toISOString() };
+  const status = trigger.type === 'manual' ? 'ready' : old?.status === 'paused' ? 'paused' : 'active';
+  return { id: old?.id || randomUUID(), name, description: text(input.description, 300, 'Descrição', false), projectId: text(input.projectId, 100, 'Projeto'), target: { type: target.type, id: target.id }, objective, criteria: (input.criteria || []).slice(0, 12).map(c => text(c, 500, 'Critério')), trigger, overlap: 'skip_if_running', attempts, deliver, status, lastSlot: old?.lastSlot || null, history: old?.history || [], createdAt: old?.createdAt || new Date().toISOString() };
 }
 
 // O que fazer agora com esta rotina? Função pura, testável.
@@ -81,7 +82,7 @@ export class Routines {
           if (Date.now() - last < this.cooldownMs) return;
           const fresh = this.store.get('routines', id); if (!fresh || fresh.status !== 'active' || this.isRunning(fresh)) return;
           last = Date.now(); const when = this.now().toISOString();
-          try { const out = this.launch(fresh, `file-${when}`); this.record(fresh, { slot: `file-${when}`, status: 'started', reason: `Novo arquivo: ${pending}`, ...out }); }
+          try { this.checkRecipe(fresh); const out = this.launch(fresh, `file-${when}`); this.record(fresh, { slot: `file-${when}`, status: 'started', reason: `Novo arquivo: ${pending}`, ...out }); }
           catch (e) { this.record(fresh, { slot: `file-${when}`, status: 'failed_to_start', reason: e.message }); }
         }, this.debounceMs);
         timer.unref?.();
@@ -90,7 +91,16 @@ export class Routines {
     } catch { /* pasta indisponível: tenta de novo no próximo sync */ }
     return { path, close: () => { clearTimeout(timer); try { watcher?.close(); } catch {} } };
   }
-  isRunning(r) { return this.store.list('tasks').some(t => t.requestId.startsWith(`routine:${r.id}:`) && ['queued', 'running', 'waiting_dependency', 'cancelling'].includes(t.status)); }
+  checkRecipe(r) {
+    if (r.target.type !== 'recipe') return;
+    const recipe = this.store.get('recipes', r.target.id);
+    if (!recipe) throw new Error('Receita da rotina não encontrada.');
+    if (recipe.projectId && recipe.projectId !== r.projectId) throw new Error('Escolha uma receita do mesmo projeto da rotina.');
+  }
+  isRunning(r) {
+    if ((r.history || []).some(h => h.runId && ['running', 'waiting'].includes(this.store.get('recipeRuns', h.runId)?.status))) return true;
+    return this.store.list('tasks').some(t => t.requestId.startsWith(`routine:${r.id}:`) && ['queued', 'running', 'waiting_dependency', 'cancelling'].includes(t.status));
+  }
   record(r, entry) { r.history = [{ at: this.now().toISOString(), ...entry }, ...r.history].slice(0, 30); this.store.put('routines', r); }
   tick() {
     const when = this.now();
@@ -103,13 +113,15 @@ export class Routines {
   }
   run(r, slot) {
     const key = slot || `manual-${this.now().toISOString()}`;
-    try { const out = this.launch(r, key); this.record(r, { slot: key, status: 'started', ...out }); return out; }
+    if (r.target.type === 'recipe' && this.isRunning(r)) throw new Error('A rodada anterior da receita ainda está em andamento ou espera aprovação.');
+    try { this.checkRecipe(r); const out = this.launch(r, key); this.record(r, { slot: key, status: 'started', ...out }); return out; }
     catch (e) { this.record(r, { slot: key, status: 'failed_to_start', reason: e.message }); throw e; }
   }
   save(input) {
     const old = input.id ? this.store.get('routines', input.id) : null;
     if (input.id && !old) throw new Error('Rotina inexistente.');
     const r = validateRoutine(input, old);
+    this.checkRecipe(r);
     if ((r.deliver.telegram || r.deliver.email) && this.store.get('projects', r.projectId)?.area === 'Financeiro') throw new Error('Projetos financeiros não enviam resultados por Telegram ou e-mail.');
     const saved = this.store.put('routines', r); this.sync(); return saved;
   }

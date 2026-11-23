@@ -80,8 +80,9 @@ function replyHtml(m) {
   const actions = m.actions || [];
   const pending = actions.filter(a => a.status === 'pending');
   const proposals = pending.length ? `<section class="as-decisions" aria-label="Decisões pendentes"><p class="as-decision-label">Para decidir</p>${pending.map(a => actionCard(m, a)).join('')}${allBar(m)}</section>` : '';
-  const text = m.text ? pending.length ? `<details class="as-reply-detail"><summary>Ver resposta do Nico</summary>${mdLite(m.text)}</details>` : mdLite(m.text) : '';
-  return proposals + text + thumbsHtml(m) + actions.filter(a => a.status !== 'pending').map(a => actionCard(m, a)).join('') + folderUndoHtml(m);
+  const staffing = actions.some(a => ['criar_equipe', 'criar_agente', 'vincular_agente', 'contratar_biblioteca'].includes(a.type));
+  const text = m.text ? pending.length ? `<details class="as-reply-detail"${staffing ? ' open' : ''}><summary>Ver resposta do Nico</summary>${mdLite(m.text)}</details>` : mdLite(m.text) : '';
+  return (staffing ? text + proposals : proposals + text) + thumbsHtml(m) + actions.filter(a => a.status !== 'pending').map(a => actionCard(m, a)).join('') + folderUndoHtml(m);
 }
 
 const message = m => m.role === 'user'
@@ -124,7 +125,22 @@ export function waitHtml(a) {
     ${p.partial ? `<div class="as-partial">${mdLite(p.partial)}</div>` : ''}${p.activity ? `<small class="as-act">⚙ ${esc(p.activity)}</small>` : ''}${steps ? `<small class="as-timing muted">${steps}</small>` : ''}${p.sidelined ? '<small class="muted">Um agente está editando o projeto: respondo sem mexer nos arquivos dele.</small>' : ''}
   </div></div></div>`;
 }
-export function assistantHtml(a) {
+export function assistantDeliveryHtml(task) {
+  if (!task) return '';
+  const id = esc(task.id);
+  const preview = task.project?.area !== 'Financeiro' &&
+    task.deliverables?.some(f => /\.(html?|css|m?js|svg)$/i.test(f.path));
+  return `<section class="as-delivery" aria-label="Entrega mais recente do projeto">
+    <b>Entrega concluída</b><p class="small">${esc(task.prompt || task.agent?.name || 'Tarefa concluída')}</p>
+    <div class="btn-row">
+      ${preview ? `<button type="button" class="btn sm" data-act="task-preview" data-id="${id}">Abrir prévia</button>` : ''}
+      <button type="button" class="btn ghost sm" data-act="task" data-id="${id}" data-tab="arquivos">Ver alterações</button>
+      ${task.canRevert ? `<button type="button" class="btn ghost sm" data-act="task-revert" data-id="${id}">Reverter</button>` : ''}
+    </div>
+  </section>`;
+}
+
+export function assistantHtml(a, delivery = null) {
   if (!a) return '<p class="muted">Carregando…</p>';
   const conn = a.connected || [];
   if (a.mobile) {
@@ -148,7 +164,7 @@ export function assistantHtml(a) {
   const staleBar = '';   // 0.4.0: o manual novo é aplicado em silêncio (sem pedir para o Nico se apresentar de novo)
   const errCount = msgs.filter(m => m.error).length, errBar = errCount ? `<div class="as-stale" role="status"><span>${errCount} mensagem${errCount > 1 ? 'ns' : ''} de erro nesta conversa.</span><button type="button" class="btn ghost sm" data-act="asst-clear-errors">Limpar erros</button></div>` : '';
   const intro = msgs.length ? '' : `<div class="as-empty as-hero"><span class="as-hero-face" aria-hidden="true">${mascot('feliz', 92)}</span><p class="as-hero-t"><b>Oi! Eu sou ${esc(a.name || 'o Nico')}.</b></p><p class="small muted">Conte o que quer fazer (um vídeo, um projeto, uma equipe). Ações no Code Room pedem seu clique; no Modo Piloto, posso trabalhar nos arquivos do projeto.</p><div class="as-sugs">${['/status', '/pendencias', 'Monte uma equipe de vídeo', 'Crie uma rotina semanal'].map(q => `<button type="button" class="chip" data-act="asst-suggest" data-id="${esc(q)}">${esc(q)}</button>`).join('')}</div></div>`;
-  const modeBar = a.autonomy === 'pilot' && !a.pilotNoticeDismissed ? '<div class="as-pilot-note" role="status"><span><b>Piloto ligado.</b> Eu mexo nos arquivos do projeto em foco e uso as suas ferramentas. Nada é postado, enviado nem pago sem o seu “sim”.' + (a.provider && a.provider !== 'claude' ? ' Com esta IA o piloto não usa MCP nem o Chrome (só o Claude faz isso): para o piloto completo, escolha o Claude Code no seletor do topo do chat.' : '') + '</span><button type="button" class="as-note-close" data-act="asst-pilot-note-dismiss" aria-label="Ocultar aviso do Modo Piloto" title="Ocultar aviso">×</button></div>' : '';
+  const modeBar = a.autonomy === 'pilot' && !a.pilotNoticeDismissed ? '<div class="as-pilot-note" role="status"><span><b>Piloto ligado.</b> Mexo nos arquivos do projeto; nada é postado, enviado nem pago sem o seu “sim”.' + (a.provider && a.provider !== 'claude' ? ' Esta IA não usa MCP nem o Chrome (só no Claude).' : '') + '</span><button type="button" class="as-note-close" data-act="asst-pilot-note-dismiss" aria-label="Ocultar aviso do Modo Piloto" title="Ocultar aviso">×</button></div>' : '';
   const grantBar = a.folderGrant ? `<div class="as-stale as-grant" role="status"><span>📁 <b>${esc(a.folderGrant.path)}</b> · ${a.folderGrant.access === 'read' ? 'só ver' : 'ver e editar'} nesta conversa</span><button type="button" class="btn ghost sm" data-act="folder-grant-x">Tirar</button></div>` : '';
-  return `${modeBar}${alertsHtml(a)}${staleBar}${errBar}${grantBar}<div class="as-log" id="asst-log" role="log" aria-live="polite">${intro}${msgs.map(message).join('')}${folderAskHtml(a)}${sendErrorHtml(a)}${outboxHtml(a.outbox)}<div id="asst-wait-slot"></div></div>${err}`;
+  return `${alertsHtml(a)}${staleBar}${errBar}${grantBar}<div class="as-log" id="asst-log" role="log" aria-live="polite">${modeBar}${delivery ? '' : intro}${msgs.map(message).join('')}${assistantDeliveryHtml(delivery)}${folderAskHtml(a)}${sendErrorHtml(a)}${outboxHtml(a.outbox)}<div id="asst-wait-slot"></div></div>${err}`;
 }

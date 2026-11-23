@@ -32,3 +32,21 @@ export function cleanModel(value) {
   if (v.length > 80 || !/^[A-Za-z0-9][A-Za-z0-9._:/@+-]*$/.test(v)) throw new Error('Modelo inválido: use só letras, números e . _ : / - (até 80 caracteres).');
   return v;
 }
+// Detecta quando um modelo pertence claramente a outra IA (evita mandar "sonnet" ao Codex ou "gpt-*" ao Claude).
+export function modelMismatch(provider, model) {
+  const m = String(model ?? '').trim().toLowerCase();
+  if (!m) return false;
+  const isCodex = /^(codex(?:[-_]|$)|gpt[-_].*codex(?:[-_]|$))/.test(m);
+  const isOpenAi = /^(gpt[-_]|o[134]($|[-_]))/.test(m);
+  const isClaude = /^(sonnet|opus|haiku)($|[-_])|^claude[-_]/.test(m);
+  const isGemini = /^gemini[-_]/.test(m);
+  if (provider === 'codex') return isClaude || isGemini;
+  if (provider === 'claude') return isOpenAi || isCodex || isGemini;
+  if (provider === 'agy') return isCodex || /^(sonnet|opus|haiku)$/.test(m);
+  return false;
+}
+export function checkModelForProvider(provider, model) {
+  const v = cleanModel(model);
+  if (v && modelMismatch(provider, v)) throw new Error(`O modelo “${v}” não pertence à IA escolhida (${provider}). Escolha um modelo da lista dessa IA ou deixe vazio para usar o padrão da conta.`);
+  return v;
+}

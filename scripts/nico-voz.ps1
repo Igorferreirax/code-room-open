@@ -160,4 +160,5 @@ $vozCfgTimer = New-Object System.Windows.Forms.Timer; $vozCfgTimer.Interval = 30
 
 $vozItem = New-Object System.Windows.Forms.ToolStripMenuItem('Falar segurando Ctrl direito'); $vozItem.CheckOnClick = $true; $vozItem.Checked = $true
 $vozItem.add_Click({ [CrVozSegurar]::Ligado = $vozItem.Checked })
-$menu.Items.Insert(3, $vozItem)
+$idxInicio = $menu.Items.IndexOf($inicio)
+if ($idxInicio -ge 0) { $menu.Items.Insert($idxInicio, $vozItem) } else { [void]$menu.Items.Add($vozItem) }

@@ -42,7 +42,13 @@ function Test-OutroCodeRoom([int]$p) {
 function Focus-JanelaExistente([int]$porta) {
   try {
     $shell = New-Object -ComObject WScript.Shell
-    return $shell.AppActivate("Code Room · $porta") -or $shell.AppActivate('Code Room')
+    if ($shell.AppActivate("Code Room · $porta")) { return $true }
+    $proc = Get-Process msedge, chrome -ErrorAction SilentlyContinue | Where-Object {
+      $_.MainWindowTitle -match ("^(?:\(\d+\) )?Code Room · " + $porta + "(?:$| [-–—] )") -or
+      $_.MainWindowTitle -match '^(?:\(\d+\) )?Code Room(?:$| [-–—] )'
+    } | Select-Object -First 1
+    if ($proc) { return [bool]$shell.AppActivate([int]$proc.Id) }
+    return $false
   } catch { return $false }
 }
 $guardaInicio = $null

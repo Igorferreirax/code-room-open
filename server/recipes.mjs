@@ -29,8 +29,8 @@ export function cleanRecipe(store, b, old = null) {
 }
 
 export class Recipes {
-  constructor(store, { pump = () => {} } = {}) {
-    this.store = store; this.pump = pump;
+  constructor(store, { pump = () => {}, prepareStepPrompt = prompt => prompt } = {}) {
+    this.store = store; this.pump = pump; this.prepareStepPrompt = prepareStepPrompt;
     store.bus.on('record', (kind, id) => { if (kind === 'tasks') { try { this.onTask(store.get('tasks', id)); } catch (e) { console.error('Receita:', e.message); } } });
   }
   save(b) { const old = b.id ? this.store.get('recipes', b.id) : null; return this.store.put('recipes', cleanRecipe(this.store, b, old)); }
@@ -49,8 +49,10 @@ export class Recipes {
     if (s.approval && !s.approved) { s.status = 'waiting'; run.status = 'waiting'; return this.save2(run); }
     if (s.type === 'manual') { s.status = 'done'; run.i++; return this.advance(run); }
     const prev = run.steps.slice(0, run.i).reverse().find(x => x.taskId);
-    const objective = `${s.prompt}\n\nObjetivo desta rodada: ${run.objective}${prev?.result ? `\n\nResultado do passo anterior (${prev.title}):\n${prev.result}` : ''}`;
     try {
+      // Os destinos da postagem vêm da instrução salva no passo, não do texto produzido por outro agente.
+      const prompt = this.prepareStepPrompt(s.prompt, this.store.get('projects', run.projectId));
+      const objective = `${prompt}\n\nObjetivo desta rodada: ${run.objective}${prev?.result ? `\n\nResultado do passo anterior (${prev.title}):\n${prev.result}` : ''}`;
       const { task } = createTask(this.store, { projectId: run.projectId, agentId: s.agentId, requestId: `recipe:${run.id}:${run.i}`, objective, handoffFrom: prev?.taskId || null });
       s.taskId = task.id; s.status = 'running'; run.status = 'running';
     } catch (e) { s.status = 'failed'; s.result = e.message; run.status = 'failed'; }

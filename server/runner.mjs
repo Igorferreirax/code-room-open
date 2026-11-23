@@ -4,7 +4,6 @@ import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
 import { command, normalize, classifyFailure, deniedTool, labelUsage, quietStderr } from './connectors.mjs';
-import { configuredModel } from './connector-test.mjs';
 import { scanSkills } from './skills.mjs';
 import { transition, settleDependents } from './tasks.mjs';
 import { snapshot, diffSnapshots } from './deliverables.mjs';
@@ -17,7 +16,7 @@ import { buildPrompt, emptyContext } from './context.mjs';
 import { blockFor as obsidianBlock } from './obsidian.mjs';
 import { prepareReferences } from './referencias.mjs';
 import { createWorktree } from './worktree.mjs';
-import { claudeFromEvent } from './usage.mjs';
+import { claudeFromEvent, invalidateCodexLimits } from './usage.mjs';
 import { browserNote } from './browseruse.mjs';
 import { suggestUnblocks } from './unblock.mjs';
 import { tokenBudget } from './economy.mjs';
@@ -33,8 +32,8 @@ export const isAssistantTask = t => String(t?.agent?.id || '').startsWith('assis
 
 export class Runner {
   // hooks.handoffsFor(task) → mensagens de passagem; hooks.onFinal(task) → orquestração depois do estado final.
-  constructor(store, { launch = spawn, buildCommand = command, executorId = `exec-${randomUUID().slice(0, 8)}`, extraEnv = {}, heartbeatMs = 5000, staleMs = 30000, cancelDeadlineMs = 10000, hooks = {}, worktreeDir = null, backupDir = null, availableProviders = () => new Set() } = {}) {
-    Object.assign(this, { store, launch, buildCommand, executorId, extraEnv, heartbeatMs, staleMs, cancelDeadlineMs, hooks, worktreeDir, backupDir, availableProviders });
+  constructor(store, { launch = spawn, buildCommand = command, executorId = `exec-${randomUUID().slice(0, 8)}`, extraEnv = {}, heartbeatMs = 5000, staleMs = 30000, cancelDeadlineMs = 10000, hooks = {}, worktreeDir = null, backupDir = null, availableProviders = () => new Set(), scanSkillsFn = scanSkills } = {}) {
+    Object.assign(this, { store, launch, buildCommand, executorId, extraEnv, heartbeatMs, staleMs, cancelDeadlineMs, hooks, worktreeDir, backupDir, availableProviders, scanSkillsFn });
     this.active = new Map(); this.pumping = false; this.again = false; this.timer = null;
   }
   // Cópias de segurança do modo irrestrito: ficam 7 dias (depois disso, só o Git restaura).
@@ -169,7 +168,7 @@ export class Runner {
     }
     // Skills do agente + as que você chamou com "/" nesta missão. Qualquer skill vale para qualquer agente: o texto entra no prompt.
     const wantIds = [...new Set([...(agent.skillIds || []), ...(task.extraSkillIds || [])])];
-    const selected = wantIds.length ? (await scanSkills(root, { extraRoots: this.store.get('settings', 'skillRoots')?.roots || [] })).filter(s => wantIds.includes(s.id)) : [];
+    const selected = wantIds.length ? (await this.scanSkillsFn(root, { extraRoots: this.store.get('settings', 'skillRoots')?.roots || [] })).filter(s => wantIds.includes(s.id)) : [];
     if (selected.length !== wantIds.length) throw fail('skill_unavailable', 'Uma skill escolhida não está mais disponível. Edite o agente ou escolha outra.');
     const obs = await obsidianBlock(this.store, task, agent);   // notas do Obsidian da pessoa (só se ela ligou o vínculo)
     const refs = await prepareReferences(this.store, task, root);   // cópia somente leitura das pastas de referência do projeto (antes do snapshot: não conta como entrega)
@@ -320,8 +319,9 @@ export class Runner {
     const qaGate = taskStatus === 'completed' && deliverables.files?.length && o.root && fresh.project?.id !== 'assistant-internal'
       ? await validateTaskArtifacts(o.root, { project: fresh.project, result: { deliverables } }, { quick: true }).catch(() => null)
       : null;
-    transition(this.store, fresh, taskStatus, { unblock: suggestUnblocks(attempt.denials), error, reason: error, failureKind, usage: attempt.usage, modelReported: attempt.modelReported || (status === 'completed' ? configuredModel(task.agent) : null) || undefined, result: { summary: attempt.answer.slice(-2000), deliverables, ...(checkpoint ? { checkpoint } : {}), ...(qaGate ? { qaGate } : {}), ...(task.extraDir ? { externalDeliverables } : {}), ...(folderUndo ? { folderUndo: { available: true, moves: folderUndo.moves, createdDirs: folderUndo.createdDirs, undoneAt: null } } : {}), readOnlyViolation: violation, ...(freeActions.length ? { freeActions } : {}), attemptId: attempt.id, ...(entry.isolation ? { isolation: entry.isolation } : {}) } });
+    transition(this.store, fresh, taskStatus, { unblock: suggestUnblocks(attempt.denials), error, reason: error, failureKind, usage: attempt.usage, modelReported: attempt.modelReported, result: { summary: attempt.answer.slice(-2000), deliverables, ...(checkpoint ? { checkpoint } : {}), ...(qaGate ? { qaGate } : {}), ...(task.extraDir ? { externalDeliverables } : {}), ...(folderUndo ? { folderUndo: { available: true, moves: folderUndo.moves, createdDirs: folderUndo.createdDirs, undoneAt: null } } : {}), readOnlyViolation: violation, ...(freeActions.length ? { freeActions } : {}), attemptId: attempt.id, ...(entry.isolation ? { isolation: entry.isolation } : {}) } });
     this.store.release(task.id); this.active.delete(task.id);
+    if (fresh.agent?.provider === 'codex') invalidateCodexLimits();
     approvals.endTask(task.id);   // o que ficou pendente cai; "permitir sempre" vale só para esta tarefa
     // A troca envia o pedido a outra conta. Só repetimos consultas sem sessão retomada, ferramentas ou efeitos detectados.
     const a = fresh.agent;
@@ -338,6 +338,7 @@ export class Runner {
         transition(this.store, fresh, 'queued', {
           fallbackUsed: true,
           fallbackFrom: oldProv,
+          fallbackTo: alt,
           reason: null,
           error: null,
           failureKind: null,

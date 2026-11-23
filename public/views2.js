@@ -536,7 +536,7 @@ function dailyBars(runs) {
 function limitsCard(ctx, runs) {
   return `<section class="card" style="margin:0 0 14px"><div class="card-h"><div><h2>Uso por IA</h2><small class="muted">Limites reportados pelas contas conectadas</small></div><div class="btn-row"><button class="btn ghost sm" data-act="refresh-limits" data-id="claude" title="Faz uma chamada mínima ao Claude">${icon('clock', 16)} Atualizar leitura do Claude</button><button class="btn ghost sm" data-act="refresh-limits" data-id="agy">${icon('clock', 16)} Atualizar leitura do Antigravity</button></div></div>
     ${usageCards(ctx)}
-    <p class="muted small" style="margin-top:8px">Valores informados pelos próprios provedores (o Codex grava nas sessões locais; o Claude, na saída de cada execução). Sem leitura, aparece "indisponível": nada é estimado.</p>
+    <p class="muted small" style="margin-top:8px">Valores informados pelos próprios provedores (o Codex grava nas sessões locais; o Claude, na saída de cada execução; o Antigravity, pelo botão acima). Sem leitura, aparece "indisponível": nada é estimado.</p>
     <h3 style="margin:14px 0 6px;font-size:1rem">Tokens por dia (14 dias)</h3>${dailyBars(runs)}</section>`;
 }
 

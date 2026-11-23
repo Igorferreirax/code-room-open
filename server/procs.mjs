@@ -13,9 +13,9 @@ function powershell(script, timeout = 8000) {
 }
 
 // Lista o PID e todos os descendentes. Sem PowerShell, cai para apenas o PID raiz.
-export async function listTree(pid) {
+export async function listTree(pid, timeout = 3500) {
   if (!win) return [pid];
-  const out = await powershell(`$p=Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId;$q=@(${pid});$i=0;while($i -lt $q.Count){$c=$p|Where-Object{$_.ParentProcessId -eq $q[$i]}|ForEach-Object{$_.ProcessId};foreach($x in $c){if($q -notcontains $x){$q+=$x}};$i++};$q -join ','`);
+  const out = await powershell(`$p=Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId;$q=@(${pid});$i=0;while($i -lt $q.Count){$c=$p|Where-Object{$_.ParentProcessId -eq $q[$i]}|ForEach-Object{$_.ProcessId};foreach($x in $c){if($q -notcontains $x){$q+=$x}};$i++};$q -join ','`, timeout);
   const ids = (out || '').split(',').map(Number).filter(n => Number.isInteger(n) && n > 0);
   return ids.length ? ids : [pid];
 }
@@ -32,7 +32,7 @@ export async function processIdentity(pid) {
 // Encerra a árvore e confirma, dentro do prazo, que todos os PIDs conhecidos saíram.
 export async function killTree(pid, { deadlineMs = 10000 } = {}) {
   const started = Date.now();
-  const tree = await listTree(pid);
+  const tree = await listTree(pid, Math.min(3500, Math.max(1500, Math.floor(deadlineMs * 0.4))));
   if (win) {
     await new Promise(resolve => {
       const k = spawn('taskkill.exe', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });

@@ -16,20 +16,30 @@ import { cleanLook } from './looks.mjs';
 import { Orchestrator } from './orchestrator.mjs';
 import { Routines } from './routines.mjs';
 import { Recipes } from './recipes.mjs';
-import { connectors, check, launchLogin, launchCliAction, checkKiroLogin, REMOTE_PROVIDERS, setHermesDir } from './connectors.mjs';
+import { connectors, invalidateConnectors, check, launchLogin, launchCliAction, checkKiroLogin, REMOTE_PROVIDERS, setHermesDir } from './connectors.mjs';
 import { installStarterSkill, listStarterSkills } from './skills-library.mjs';
 import { listAgentLibrary, hireLibraryAgent, listAgentPacks, hireLibraryPack } from './agents-library.mjs';
 import { testResponse } from './connector-test.mjs';
 import { cleanBrowser } from './browseruse.mjs';
 import { scanSkills as scanSkillsFresh, auditSummary, usable } from './skills.mjs';
-// A leitura das skills percorre centenas de pastas (1 a 2 s, até 20 s com o computador ocupado) e a tela e o Assistente pedem a lista toda hora: guarda por 15 s.
+// A leitura das skills percorre centenas de pastas (1 a 2 s, até 20 s com o computador ocupado) e a tela e o Assistente pedem a lista toda hora:
+// guarda por 60 s e, após vencer, devolve a leitura anterior na hora enquanto atualiza em segundo plano (stale-while-revalidate).
 const skillCache = new Map();
+function invalidateSkillCache() { skillCache.clear(); assistantSkillsCache = null; }
 function scanSkills(projectPath, opts = {}) {
-  const key = JSON.stringify([projectPath || '', opts.extraRoots || []]), hit = skillCache.get(key);
-  if (hit && (hit.expires === null || Date.now() < hit.expires)) return hit.p;
-  const entry = { expires: null, p: scanSkillsFresh(projectPath, opts) };
+  const key = JSON.stringify([projectPath || '', opts.extraRoots || [], opts.checkRefs !== false]), hit = skillCache.get(key), now = Date.now();
+  if (hit) {
+    if (hit.expires === null || now < hit.expires) return hit.p;
+    if (hit.value) {
+      if (!hit.refreshing) {
+        hit.refreshing = scanSkillsFresh(projectPath, opts).then(v => { hit.value = v; hit.p = Promise.resolve(v); hit.expires = Date.now() + 60000; }, () => { hit.expires = Date.now() + 15000; }).finally(() => { hit.refreshing = null; });
+      }
+      return Promise.resolve(hit.value);
+    }
+  }
+  const entry = { expires: null, value: null, refreshing: null, p: null };
+  entry.p = scanSkillsFresh(projectPath, opts).then(v => { entry.value = v; entry.expires = Date.now() + 60000; return v; }, e => { if (skillCache.get(key) === entry) skillCache.delete(key); throw e; });
   skillCache.set(key, entry);
-  entry.p.then(() => { entry.expires = Date.now() + 15000; }, () => { if (skillCache.get(key) === entry) skillCache.delete(key); });
   if (skillCache.size > 12) skillCache.delete(skillCache.keys().next().value);
   return entry.p;
 }
@@ -62,7 +72,7 @@ import { startupState, setStartup } from './startup.mjs';
 import { saveHermesFile, clearHermesFile, loadHermesFile, testHermes, validateHermes, findSsh } from './hermes.mjs';
 import { changeFirewall, phoneGuide, diagnoseNetwork, loadNetwork, saveNetwork, wantedAddresses, hostAllowed, originAllowed, tailscaleStatus, tailscaleServeStatus, setTailscaleHttps, Throttle } from './network.mjs';
 import { Devices } from './devices.mjs';
-import { limitsView, claudeFromEvent, agyFromUsage } from './usage.mjs';
+import { limitsView, claudeFromEvent, agyFromUsage, invalidateCodexLimits } from './usage.mjs';
 import { execFile } from 'node:child_process';
 import { tmpdir, homedir } from 'node:os';
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
@@ -80,12 +90,12 @@ void warmKnownFolders();   // caminho real da Área de Trabalho/Documentos/Downl
 import { createSkillFile } from './myskills.mjs';
 import { FolderJobs } from './folderjobs.mjs';
 import { describeFolder, folderLine } from './folderinfo.mjs';
-import { cleanModel, cleanEffort, effortsFor, EFFORT_LABEL, matchModel } from './effort.mjs';
+import { cleanModel, cleanEffort, effortsFor, EFFORT_LABEL, matchModel, modelMismatch, checkModelForProvider } from './effort.mjs';
 import { setCustom, customSpecs, validateSpec, testSpec, catalogView, getSpec, MAX_CUSTOM, findProgram, launcher } from './providers.mjs';
 import { GOALS, PLAYBOOKS, getPolicy, savePolicy, quotaHeadroom, policyPromptLine, aletheCommandReport, startComparison, polishDictationWithAi } from './alethe-playbook.mjs';
 import { acquireInstanceLock } from './single-instance.mjs';
 import { findOtherInstances, otherInstanceNotice } from './other-instance.mjs';
-import { scanLocalPorts, scanProjectPages, liveContentType, proxyLocalPort, localPortFrameable, studioSelection } from './live-preview.mjs';
+import { scanLocalPorts, scanProjectPages, previewRevision, liveContentType, proxyLocalPort, localPortFrameable, studioSelection } from './live-preview.mjs';
 import { revertTaskChanges, planRevert } from './task-checkpoint.mjs';
 import { localOnlyReason, mobileActionAllowed, deviceState, hostActionAllowed, deviceRouteAllowed } from './access-policy.mjs';
 import { validateTaskArtifacts } from './quality-gates.mjs';
@@ -135,18 +145,18 @@ autoClean.start();
 const updates = new Updates({ store, version: VERSION, dataDir: data, appDir: root, port, releasesUrl: process.env.CODE_ROOM_RELEASES_URL || '', countRunning: () => store.list('tasks').filter(t => ['running', 'cancelling'].includes(t.status)).length, fetchImpl: loggedFetch(store, (...a) => fetch(...a), 'Verificar atualização') });
 setCustom(store.get('settings', 'customProviders')?.list || []);   // IAs conectadas pela pessoa
 const orchestrator = new Orchestrator(store, { moduleAvailable: name => capabilityVerified(modules, name), agentAvailable: installed });
-const runner = new Runner(store, { hooks: orchestrator.hooks(), worktreeDir: join(data, 'worktrees'), backupDir: join(data, 'restauracao'), availableProviders: () => new Set(connectors().filter(c => c.path && !REMOTE_PROVIDERS.includes(c.id)).map(c => c.id)) });
+const runner = new Runner(store, { hooks: orchestrator.hooks(), worktreeDir: join(data, 'worktrees'), backupDir: join(data, 'restauracao'), scanSkillsFn: scanSkills, availableProviders: () => new Set(connectors().filter(c => c.path && !REMOTE_PROVIDERS.includes(c.id)).map(c => c.id)) });
 let assistantSkillsCache = null;
 async function assistantSkills() {
   const roots = store.get('settings', 'skillRoots')?.roots || [], key = JSON.stringify(roots);
   if (!assistantSkillsCache || assistantSkillsCache.key !== key) assistantSkillsCache = { key, value: null, expires: 0, pending: null };
   const cache = assistantSkillsCache;
   if (cache.value && Date.now() < cache.expires) return cache.value;
-  if (!cache.pending) cache.pending = scanSkills(undefined, { extraRoots: roots }).then(all => {
+  if (!cache.pending) cache.pending = scanSkills(undefined, { extraRoots: roots, checkRefs: false }).then(all => {
     cache.value = all.map(k => ({ id: k.id, name: k.name, description: k.description, recognized: k.recognized, blocked: usable(k, 'claude').blocked || null }));
-    cache.expires = Date.now() + 15000; return cache.value;
+    cache.expires = Date.now() + 60000; return cache.value;
   }).finally(() => { cache.pending = null; });
-  return cache.pending;
+  return cache.value || cache.pending;
 }
 const assistantWorld = async ({ includeSkills = true } = {}) => {
   const skills = includeSkills ? await assistantSkills() : [], MEDIA_RE = /\.(mp4|webm|mov|png|jpe?g|gif|webp)$/i;
@@ -305,14 +315,17 @@ const assistant = new Assistant({
     return { result: `Comparação iniciada com ${r.tasks.length} agentes em paralelo. Acompanhe em Tarefas.` };
   },
   saveMemory: async ({ title, text, projectId }) => { const cfg = obsCfg(), pj = projectId ? store.get('projects', projectId) : null; if (cfg.enabled && cfg.vault && cfg.allowWrite && pj?.area !== 'Financeiro') { const r = await obsSave(cfg, { project: pj?.name || 'Geral', area: pj?.area, agent: 'Assistente', title, summary: text, files: [] }); return { where: 'obsidian', rel: r.rel }; } return { where: 'local' }; },
-  store, root, dataDir: data, world: assistantWorld, pump: () => void runner.pump(), createTaskFn: createTask, saveAgent: b => saveAgent(b), saveTeam: b => orchestrator.saveTeam(b), saveProject: createProjectFolder, startTask: startAssistantTask, saveLink: async p => saveLink(p), saveSkill: spec => createSkillFile(store, data, spec), saveFolderJob: p => createFolderJob(p), importProject: p => registerProject(p), saveChannel: p => createChannel(p), saveRoutine: p => routines.save(p), phoneHelp: async () => phoneGuide({ addresses: bound.map(b => ({ ...b, url: `http://${b.ip}:${port}/` })) }),
+  store, root, dataDir: data, world: assistantWorld, pump: () => void runner.pump(), createTaskFn: createTask, saveAgent: b => saveAgent(b), saveTeam: b => orchestrator.saveTeam(b), saveProject: createProjectFolder, startTask: startAssistantTask, saveLink: async p => saveLink(p), saveSkill: spec => { const r = createSkillFile(store, data, spec); invalidateSkillCache(); return r; }, saveFolderJob: p => createFolderJob(p), importProject: p => registerProject(p), saveChannel: p => createChannel(p), saveRoutine: p => routines.save(p), phoneHelp: async () => phoneGuide({ addresses: bound.map(b => ({ ...b, url: `http://${b.ip}:${port}/` })) }),
 });
 orchestrator.attach(runner);
 orchestrator.batches = new Batches(store, orchestrator);
-const recipes = new Recipes(store, { pump: () => void runner.pump() });
 const publisher = new Publisher(store, { dataDir: data, fetchFn: loggedFetch(store, (...a) => fetch(...a), 'YouTube') });
 const outbox = new Outbox(store);
 const social = new Social(store, { dataDir: data, publisher, fetchFn: loggedFetch(store, (...a) => fetch(...a), 'Redes sociais') });
+const recipes = new Recipes(store, {
+  pump: () => void runner.pump(),
+  prepareStepPrompt: (prompt, project) => project && project.area !== 'Financeiro' ? social.expandMentions(prompt).text : prompt,
+});
 const apiLib = new ApiLibrary(store, { dataDir: data, fetchFn: loggedFetch(store, (...a) => fetch(...a), 'Biblioteca de APIs') });
 const groqFetch = loggedFetch(store, (...a) => fetch(...a), 'Voz (Groq)');
 const economyCtx = () => ({ connected: new Set(connectors().filter(c => c.path).map(c => c.id)), claudeWindows: store.get('settings', 'limits:claude')?.windows || [] });
@@ -391,7 +404,8 @@ function saveAgent(b) {
 // Nome aproximado ("Gemini Flash 3.8") vira o identificador que a IA aceita, quando a lista dela já foi lida.
 function agentModel(provider, raw) {
   const v = String(raw ?? '').trim(); if (!v) return '';
-  const hit = matchModel(v, modelCache.get(provider)?.models || []); return hit || cleanModel(v);
+  const hit = matchModel(v, modelCache.get(provider)?.models || []);
+  return checkModelForProvider(provider, hit || cleanModel(v));
 }
 // Corrigir o modelo de uma tarefa que falhou por “modelo inválido”: escolhe o aceito mais parecido (ou o que a pessoa indicou), grava no agente e repete.
 async function fixModel(id, wanted) {
@@ -412,8 +426,21 @@ async function modelSuggestions(provider) {
   let models = [];
   if (provider === 'claude') models = [{ id: 'sonnet', label: 'Sonnet (equilibrado)' }, { id: 'opus', label: 'Opus (o mais capaz)' }, { id: 'haiku', label: 'Haiku (rápido e barato)' }];
   else if (provider === 'agy') { const c = connectors().find(x => x.id === 'agy'); if (c?.path) models = await new Promise(r => execFile(c.path, ['models'], { windowsHide: true, timeout: 20000 }, (err, out) => r(err ? [] : String(out).split(String.fromCharCode(10)).map(l => l.split(String.fromCharCode(9))).filter(p => p[0] && /^[A-Za-z0-9][\w.:/-]*$/.test(p[0].trim()) && p[1]).map(p => ({ id: p[0].trim(), label: p[1].trim() })).slice(0, 40)))); }
-  else if (provider === 'codex') { try { const m = readFileSync(join(homedir(), '.codex', 'config.toml'), 'utf8').match(/^model\s*=\s*"([^"]+)"/m); if (m) models = [{ id: m[1], label: `${m[1]} (o seu padrão no Codex)` }]; } catch {} }
-  for (const id of used) if (!models.some(m => m.id === id)) models.push({ id, label: `${id} (já usado)` });
+  else if (provider === 'codex') {
+    const codexHome = process.env.CODEX_HOME || join(homedir(), '.codex');
+    try { const m = readFileSync(join(codexHome, 'config.toml'), 'utf8').match(/^model\s*=\s*"([^"]+)"/m); if (m) models.push({ id: m[1], label: `${m[1]} (o seu padrão no Codex)` }); } catch {}
+    try {
+      const cache = JSON.parse(readFileSync(join(codexHome, 'models_cache.json'), 'utf8'));
+      for (const item of cache?.models || []) {
+        const id = String(item?.slug || '').trim();
+        if (!id || item?.visibility === 'hide' || models.some(x => x.id === id)) continue;
+        const dn = String(item?.display_name || '').trim();
+        models.push({ id, label: dn && dn.toLowerCase() !== id.toLowerCase() ? `${dn} (${id})` : id });
+        if (models.length >= 30) break;
+      }
+    } catch {}
+  }
+  for (const id of used) if (!modelMismatch(provider, id) && !models.some(m => m.id === id)) models.push({ id, label: `${id} (já usado)` });
   if (models.length) modelCache.set(provider, { at: Date.now(), models }); return { models, efforts };
 }
 function providersView() {
@@ -809,6 +836,9 @@ const handle = async (req, res) => {
         const pr = store.get('projects', pvGet[1]); if (!pr || isInternal(pr)) throw new Error('Projeto não encontrado.');
         if (pr.area === 'Financeiro') return send(res, 200, { financeiro: true, baseUrl: null, pages: [] });
         const token = mintToken(key, `live:${pr.id}`);
+        if (url.searchParams.get('revision') === '1') {
+          return send(res, 200, { baseUrl: `/live/${pr.id}/${token}`, revision: await previewRevision(pr.path) });
+        }
         return send(res, 200, { financeiro: false, baseUrl: `/live/${pr.id}/${token}`, pages: await scanProjectPages(pr.path) });
       }
       if (get && p === '/api/stream') {
@@ -816,7 +846,9 @@ const handle = async (req, res) => {
         let last = Number(req.headers['last-event-id'] || url.searchParams.get('since') || store.lastSeq());
         const flush = () => { for (const e of store.eventsSince(last)) {
           last = e.seq;
-          const event = auth === 'device' ? { type: 'refresh' } : { ...e, taskId: taskOfRun(e.run) };
+          const taskId = taskOfRun(e.run);
+          const projectId = e.type === 'task' && taskId ? store.get('tasks', taskId)?.project?.id : undefined;
+          const event = auth === 'device' ? { type: 'refresh' } : { ...e, taskId, projectId };
           res.write(`id: ${e.seq}\nevent: change\ndata: ${JSON.stringify(event)}\n\n`);
         } };
         res.write(`event: hello\ndata: ${JSON.stringify({ lastSeq: store.lastSeq(), version: VERSION })}\n\n`);
@@ -864,7 +896,7 @@ const handle = async (req, res) => {
         if (p === '/api/connectors/kiro/check') { masterOnly(auth); return send(res, 200, await checkKiroLogin()); }
         if (p === '/api/agents/library/hire-pack') { masterOnly(auth); return send(res, 201, hireLibraryPack(store, saveAgent, x => orchestrator.saveTeam(x), { id: text(b.id, 40), projectId: typeof b.projectId === 'string' && b.projectId ? b.projectId : null, connected: new Set(connectors().filter(c => c.path && !REMOTE_PROVIDERS.includes(c.id)).map(c => c.id)) })); }
         if (p === '/api/agents/library/hire') { masterOnly(auth); return send(res, 201, hireLibraryAgent(store, saveAgent, { id: text(b.id, 40), provider: text(b.provider, 60), projectId: typeof b.projectId === 'string' && b.projectId ? b.projectId : null })); }
-        if (p === '/api/skills/library/install') { masterOnly(auth); return send(res, 201, await installStarterSkill(store, data, text(b.id, 60))); }
+        if (p === '/api/skills/library/install') { masterOnly(auth); const r = await installStarterSkill(store, data, text(b.id, 60)); invalidateSkillCache(); return send(res, 201, r); }
         // Atualização (só o computador, com a chave principal): consultar, ligar/desligar, adiar, baixar com conferência de SHA-256 e instalar.
         if (p === '/api/updates/check') { masterOnly(auth); return send(res, 200, await updates.check({ force: true })); }
         if (p === '/api/updates/settings') { masterOnly(auth); return send(res, 200, updates.setEnabled(b.enabled === true)); }
@@ -874,9 +906,9 @@ const handle = async (req, res) => {
         if (p === '/api/startup') { masterOnly(auth); return send(res, 200, await setStartup(b.on === true, { root })); }
         if (p === '/api/cleanup') { masterOnly(auth); return send(res, 200, autoClean.setEnabled(b.auto === true)); }
         if (p === '/api/power') { masterOnly(auth); return send(res, 200, power.setKeepAwake(b.keepAwake === true)); }
-        if (p === '/api/hermes') { masterOnly(auth); saveHermesFile(data, b); return send(res, 200, hermesView()); }
+        if (p === '/api/hermes') { masterOnly(auth); saveHermesFile(data, b); invalidateConnectors(); return send(res, 200, hermesView()); }
         if (p === '/api/hermes/test') { masterOnly(auth); const cfg = Object.keys(b).length ? validateHermes(b) : loadHermesFile(data); if (!cfg) throw new Error('Preencha e salve a configuração do servidor antes de testar.'); return send(res, 200, await testHermes(cfg)); }
-        if (p === '/api/hermes/delete') { masterOnly(auth); clearHermesFile(data); return send(res, 200, hermesView()); }
+        if (p === '/api/hermes/delete') { masterOnly(auth); clearHermesFile(data); invalidateConnectors(); return send(res, 200, hermesView()); }
         if (p === '/api/mcp/activate') { masterOnly(auth); return send(res, 200, mcpActivate(mcpCtx())); }
         if (p === '/api/mcp/deactivate') { masterOnly(auth); return send(res, 200, mcpDeactivate(mcpCtx())); }
         if (p === '/api/retention/purge') { masterOnly(auth); return send(res, 200, await retentionClean({ store, dataDir: data, appDir: root, days: Number(b.days) || 7 })); }
@@ -910,6 +942,7 @@ const handle = async (req, res) => {
         if (p === '/api/network') { masterOnly(auth); netCfg = saveNetwork(data, { lan: b.lan === true, tailscale: b.tailscale === true }); await syncListeners(); return send(res, 200, await networkView()); }
         if (p === '/api/usage/refresh') {
           masterOnly(auth);
+          invalidateCodexLimits();
           if (b.provider === 'agy') {
             const agy = connectors().find(x => x.id === 'agy');
             if (!agy?.path) throw new Error('Antigravity não encontrado.');
@@ -997,11 +1030,11 @@ const handle = async (req, res) => {
           const hiddenAgentIds = [...new Set([...(pj.hiddenAgentIds || []), ...ids(b.hide)])].filter(id => known.has(id) && !add.includes(id)).slice(0, 200);   // trazer de volta desfaz o esconder
           return send(res, 200, store.put('projects', { ...pj, agentIds: next, teamIds, hiddenAgentIds }));
         }
-        if (p === '/api/providers') { masterOnly(auth); const list = customSpecs(), spec = validateSpec(b, list), next = [...list.filter(x => x.id !== spec.id), spec]; store.put('settings', { id: 'customProviders', list: next }); setCustom(next); return send(res, 201, providersView()); }
+        if (p === '/api/providers') { masterOnly(auth); const list = customSpecs(), spec = validateSpec(b, list), next = [...list.filter(x => x.id !== spec.id), spec]; store.put('settings', { id: 'customProviders', list: next }); setCustom(next); invalidateConnectors(); return send(res, 201, providersView()); }
         if (p === '/api/providers/delete') {
           masterOnly(auth); const id = text(b.id, 80); if (!getSpec(id)) throw new Error('IA não encontrada.');
           const used = store.list('agents').filter(a => a.provider === id); if (used.length) throw new Error(`Há agentes usando esta IA: ${used.slice(0, 3).map(a => a.name).join(', ')}. Troque a IA deles antes de remover.`);
-          const next = customSpecs().filter(x => x.id !== id); store.put('settings', { id: 'customProviders', list: next }); setCustom(next); return send(res, 200, providersView());
+          const next = customSpecs().filter(x => x.id !== id); store.put('settings', { id: 'customProviders', list: next }); setCustom(next); invalidateConnectors(); return send(res, 200, providersView());
         }
         // Testar resposta de uma IA embutida ou conectada pela pessoa: pedido mínimo, somente leitura, pasta temporária vazia.
         if (p === '/api/connectors/test') {
@@ -1162,7 +1195,9 @@ const handle = async (req, res) => {
           const path = text(b.path, 2000); if (!isAbsolute(path)) throw new Error('Informe o caminho completo da pasta.');
           const canonical = await realpath(path); if (!(await stat(canonical)).isDirectory()) throw new Error('Selecione uma pasta.');
           const cur = store.get('settings', 'skillRoots')?.roots || [];
-          return send(res, 200, store.put('settings', { id: 'skillRoots', roots: [...new Set([...cur, canonical])].slice(0, 10) }));
+          const saved = store.put('settings', { id: 'skillRoots', roots: [...new Set([...cur, canonical])].slice(0, 10) });
+          invalidateSkillCache();
+          return send(res, 200, saved);
         }
         if (p === '/api/settings/prices') {
           const num = v => { if (v === '' || v == null) return null; const n = Number(v); if (!(n >= 0 && n <= 1000)) throw new Error('Preço inválido (US$ por 1 milhão de tokens, de 0 a 1000).'); return n; };
@@ -1344,6 +1379,8 @@ server.listen(port, '127.0.0.1', async () => {
   try { const lv = store.get('settings', 'lastVersion')?.v; if (lv !== VERSION) { store.put('settings', { id: 'lastVersion', v: VERSION }); if (process.platform === 'win32') execFile('ie4uinit.exe', ['-show'], { windowsHide: true, timeout: 15000 }, () => {}); } } catch {}
   console.log(`Code Room → http://127.0.0.1:${port}/ (abra pelo atalho; a chave fica só em access.key, nunca no log)`);
   try { await runner.start(); routines.start(); folderJobs.start(); moduleList().catch(() => {}); } catch (e) { console.error('Falha ao iniciar o executor:', e.message); }
+  // Aquece o índice leve de skills (sem checar referências de disco) depois da abertura para não disputar com o primeiro carregamento.
+  if (process.env.CODE_ROOM_SKILL_WARM !== '0') { const w = setTimeout(() => assistantSkills().catch(() => {}), 8000); w.unref?.(); }
   // Outra cópia do Code Room aberta ao lado (ex.: a instalada junto com a de desenvolvimento): um aviso por porta.
   { const w = setTimeout(async () => {
     try {

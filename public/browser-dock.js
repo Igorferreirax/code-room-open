@@ -29,7 +29,7 @@ export function sshTunnelCommand({ host, local, remote }) {
   const port = value => /^\d{1,5}$/.test(String(value)) ? Number(value) : 0;
   local = port(local); remote = port(remote);
   const hostname = /^(?:[A-Za-z0-9][A-Za-z0-9._-]{0,63}@)?[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$/;
-  if (!hostname.test(host) || host.includes('..') || !local || local > 65535 || !remote || remote > 65535) return '';
+  if (!hostname.test(host) || host.includes('..') || local < 1024 || local > 65535 || !remote || remote > 65535) return '';
   return `ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:${local}:127.0.0.1:${remote} -- ${host}`;
 }
 
@@ -41,9 +41,11 @@ export function createBrowserManager({ api, getCtx, notify, onStateChange = () =
   // PRÓPRIA origem da prévia). allow-same-origin só vale porque a prévia nunca tem a origem do painel.
   const SANDBOX = 'allow-scripts allow-same-origin allow-forms allow-popups allow-modals allow-downloads allow-popups-to-escape-sandbox allow-pointer-lock';
   let open = false, expanded = false, tweakOpen = false;
-  let tabs = [{ id: 'b1', title: 'Nova guia', url: '', viewport: 'desktop', autoReload: true, reloadTick: 0 }];
+  let tabs = [{ id: 'b1', title: 'Nova guia', url: '', viewport: 'desktop', autoReload: true }];
   let activeId = 'b1', seq = 2;
-  let projectPreview = null, localPorts = [], loadingInfo = false, lastProjectLoaded = null;
+  let projectPreview = null, localPorts = [], loadingInfo = false, lastProjectLoaded = null, sourceRequest = 0;
+  let defaultPageRequest = null;
+  let revisionTimer, revisionBusy = false;
 
   const activeTab = () => tabs.find(t => t.id === activeId) || tabs[0];
   const projectId = () => getCtx?.()?.project || '';
@@ -96,17 +98,33 @@ export function createBrowserManager({ api, getCtx, notify, onStateChange = () =
     const ctx = getCtx?.() || {}, pid = ctx.project || '';
     if (loadingInfo && !force) return;
     loadingInfo = true;
+    const request = ++sourceRequest;
     try {
       const [portsRes, projRes] = await Promise.all([
         api('browser/ports').catch(() => ({ ports: [] })),
         pid ? api(`projects/${encodeURIComponent(pid)}/preview-info`).catch(() => null) : Promise.resolve(null),
       ]);
+      if (request !== sourceRequest || pid !== projectId()) return;
       localPorts = portsRes?.ports || [];
       projectPreview = projRes;
       lastProjectLoaded = pid;
+      openDefaultPage(pid);
     } finally {
-      loadingInfo = false;
-      mountAll();
+      if (request === sourceRequest) {
+        loadingInfo = false;
+        mountAll();
+      }
+    }
+  }
+
+  function openDefaultPage(pid) {
+    if (!defaultPageRequest || defaultPageRequest.pid !== pid) return;
+    const { tab } = defaultPageRequest;
+    defaultPageRequest = null;
+    if (!open || activeTab() !== tab || tab?.url) return;
+    const index = projectPreview?.pages?.find(p => p.path === 'index.html');
+    if (index && projectPreview?.baseUrl) {
+      void openUrl(projectPreview.baseUrl + '/index.html', { title: index.path, viewport: index.kind === 'hyperframes' ? 'vertical' : 'desktop' });
     }
   }
 
@@ -137,16 +155,18 @@ export function createBrowserManager({ api, getCtx, notify, onStateChange = () =
     if (openDock) open = true;
     let t = activeTab();
     if (newTab && tabs.length < MAX_TABS && t?.url) {
-      t = { id: 'b' + (seq++), title: title || labelFromUrl(url), url, orig, projectId: projectId(), viewport: viewport || 'desktop', autoReload: true, reloadTick: 0 };
+      t = { id: 'b' + (seq++), title: title || labelFromUrl(url), url, orig, projectId: projectId(), viewport: viewport || 'desktop', autoReload: true };
       tabs.push(t);
       activeId = t.id;
     } else {
+      if (t.url !== url) t.revision = undefined;
       t.url = url; t.orig = orig; t.projectId = projectId();
       t.title = title || labelFromUrl(url);
       if (viewport) t.viewport = viewport;
     }
     onStateChange();
     mountAll();
+    scheduleRevisionCheck(0);
   }
 
   function labelFromUrl(url) {
@@ -165,7 +185,7 @@ export function createBrowserManager({ api, getCtx, notify, onStateChange = () =
   function addTab() {
     if (tabs.length >= MAX_TABS) { notify(`Limite de ${MAX_TABS} abas abertas no navegador interno.`); return; }
     const id = 'b' + (seq++);
-    tabs.push({ id, title: 'Nova guia', url: '', viewport: 'desktop', autoReload: true, reloadTick: 0 });
+    tabs.push({ id, title: 'Nova guia', url: '', viewport: 'desktop', autoReload: true });
     activeId = id;
     void refreshSources(true);
     mountAll();
@@ -183,27 +203,76 @@ export function createBrowserManager({ api, getCtx, notify, onStateChange = () =
     mountAll();
   }
 
-  function reloadTab(id = activeId) {
+  function reloadTab(id = activeId, url = null) {
     const t = tabs.find(x => x.id === id); if (!t || !t.url) return;
-    t.reloadTick = (t.reloadTick || 0) + 1;
+    if (url) t.url = url;
     document.querySelectorAll(`iframe[data-btab="${t.id}"]`).forEach(ifr => {
-      const sep = t.url.includes('?') ? '&' : '?';
-      ifr.src = frameUrl(`${t.url}${sep}_cr=${Date.now()}`);
+      const next = new URL(frameUrl(t.url), location.origin);
+      next.searchParams.set('_cr', Date.now());
+      ifr.src = next.href;
+      ifr.dataset.loadedUrl = t.url;
     });
+  }
+
+  const pageIdentity = tab => (tab?.url || '').replace(/^(\/live\/[^/]+)\/[^/]+\//, '$1/');
+
+  async function reloadActiveTab() {
+    const t = activeTab(), url = t?.url;
+    const match = /^\/live\/([^/]+)\/[^/]+(\/.*)$/.exec(url || '');
+    if (!match) return reloadTab();
+    const [, pid, path] = match;
+    const info = await api(`projects/${encodeURIComponent(pid)}/preview-info?revision=1`).catch(() => null);
+    if (t !== activeTab() || t.url !== url) return;
+    if (!info?.baseUrl) return notify('Não foi possível renovar o link da prévia.', true);
+    t.revision = info.revision;
+    reloadTab(t.id, info.baseUrl + path);
   }
 
   function notifyProjectUpdated(projectId) {
     for (const t of tabs) {
-      if (!t.autoReload || !t.url) continue;
-      if ((projectId && t.url.startsWith(`/live/${projectId}/`)) || t.url.startsWith('/lp/') || /^https?:\/\/(127\.0\.0\.1|localhost|100\.|192\.168\.)/i.test(t.url)) {
+      if (!t.autoReload || !t.url || !projectId || t.projectId !== projectId) continue;
+      if (t.url.startsWith('/lp/') || /^https?:\/\/(127\.0\.0\.1|localhost|100\.|192\.168\.)/i.test(t.url)) {
         reloadTab(t.id);
       }
     }
   }
 
-  function toggleDock(forceVal) {
+  function scheduleRevisionCheck(delay = 1600) {
+    if (typeof delay !== 'number') delay = 1600;
+    clearTimeout(revisionTimer);
+    revisionTimer = null;
+    const t = activeTab(), url = t?.url;
+    const match = /^\/live\/([^/]+)\/[^/]+(\/.*)$/.exec(url || '');
+    if (!match || !t.autoReload || document.hidden || revisionBusy) return;
+    if (!document.querySelector('#browser-dock:not([hidden]), #browser-room-slot')) return;
+    revisionTimer = setTimeout(async () => {
+      revisionTimer = null;
+      revisionBusy = true;
+      try {
+        const [, pid, path] = match;
+        const info = await api(`projects/${encodeURIComponent(pid)}/preview-info?revision=1`);
+        if (t !== activeTab() || t.url !== url || !t.autoReload || !info?.revision || !info.baseUrl) return;
+        if (t.revision !== undefined && t.revision !== info.revision) reloadTab(t.id, info.baseUrl + path);
+        t.revision = info.revision;
+      } catch {
+        // Retoma a consulta quando o serviço voltar.
+      } finally {
+        revisionBusy = false;
+        scheduleRevisionCheck();
+      }
+    }, delay);
+  }
+  document.addEventListener('visibilitychange', scheduleRevisionCheck);
+
+  function toggleDock(forceVal, { openIndex = false } = {}) {
     open = typeof forceVal === 'boolean' ? forceVal : !open;
-    if (open) void refreshSources(true);
+    if (open) {
+      if (openIndex && !activeTab()?.url) defaultPageRequest = { tab: activeTab(), pid: projectId() };
+      void refreshSources(true);
+    } else {
+      defaultPageRequest = null;
+      expanded = false;
+    }
     onStateChange();
     mountAll();
   }
@@ -236,6 +305,7 @@ export function createBrowserManager({ api, getCtx, notify, onStateChange = () =
           <button class="btn sm">Gerar comando</button>
           <p class="small muted">Execute no terminal e mantenha a sessão aberta. A prévia usa a porta local.</p>
           <input name="command" aria-label="Comando SSH" readonly hidden>
+          <button type="button" class="btn sm outline" data-bd="copy-tunnel" hidden>Copiar comando</button>
           <button type="button" class="btn sm outline" data-bd="open-tunnel" hidden>Abrir porta local</button>
         </form>
       </details></div>` : ''}
@@ -255,7 +325,7 @@ export function createBrowserManager({ api, getCtx, notify, onStateChange = () =
           <button type="button" class="iconbtn sm" data-bd="new-tab" title="Nova aba de navegador" aria-label="Nova aba">+</button>
           <span class="grow"></span>
           <button type="button" class="btn ghost sm" data-bd="restore-review" hidden>Retomar revisão</button>
-          ${isDock ? `<button type="button" class="btn ghost sm" data-bd="expand" title="Alternar largura tela cheia / dividido">Expandir</button><button type="button" class="iconbtn sm" data-bd="close-dock" title="Fechar navegador lateral" aria-label="Fechar navegador">×</button>` : ''}
+          ${isDock ? `<button type="button" class="btn ghost sm" data-act="chat-open" data-bd-attention hidden>Nico</button><button type="button" class="btn ghost sm" data-bd="expand" title="Dar espaço à prévia e recolher os painéis laterais">Modo Foco</button><button type="button" class="iconbtn sm" data-bd="close-dock" title="Fechar navegador lateral" aria-label="Fechar navegador">×</button>` : ''}
         </div>
         <form class="bd-bar">
           <button type="button" class="iconbtn sm" data-bd="reload" title="Recarregar aba atual" aria-label="Recarregar">${icon('refresh', 16)}</button>
@@ -266,7 +336,7 @@ export function createBrowserManager({ api, getCtx, notify, onStateChange = () =
             <button type="button" data-bd="vp" data-vp="mobile" title="Celular (390×844)">📱</button>
             <button type="button" data-bd="vp" data-vp="vertical" title="Tela vertical 9:16">9:16</button>
           </div>
-          <button type="button" class="chip bd-auto" data-bd="auto" title="Recarregar automaticamente quando uma tarefa salvar arquivos">↻ Auto</button>
+          <button type="button" class="chip bd-auto" data-bd="auto" title="Atualizar páginas do projeto ao salvar. Servidores locais usam a atualização própria e recarregam ao concluir a tarefa.">↻ Auto</button>
           <button type="button" class="btn outline sm bd-tweak-btn" data-bd="tweak" title="Pedir ajuste visual direto sobre a tela aberta agora">🎯 Ajustar</button>
           <button type="button" class="btn outline sm bd-chrome" data-bd="chrome" title="Abrir este endereço no Chrome (ou no navegador padrão) fora do Code Room">Abrir no Chrome</button>
           <a class="iconbtn sm bd-ext" target="_blank" rel="noopener noreferrer" title="Abrir em guia externa do navegador" aria-label="Abrir em guia externa">${icon('external', 16)}</a>
@@ -293,7 +363,16 @@ export function createBrowserManager({ api, getCtx, notify, onStateChange = () =
     if (tabsEl._sig !== tabsHtml) { tabsEl._sig = tabsHtml; tabsEl.innerHTML = tabsHtml; }
 
     const expBtn = host.querySelector('[data-bd="expand"]');
-    if (expBtn) expBtn.textContent = expanded ? 'Dividir tela' : 'Expandir';
+    if (expBtn) {
+      expBtn.textContent = expanded ? 'Sair do foco' : 'Modo Foco';
+      expBtn.setAttribute('aria-pressed', String(expanded));
+    }
+    const attention = host.querySelector('[data-bd-attention]');
+    if (attention) {
+      const label = getCtx?.()?.focusAttention?.();
+      attention.hidden = !expanded || !label;
+      attention.textContent = label || 'Nico';
+    }
 
     const urlInp = host.querySelector('.bd-url');
     if (urlInp && document.activeElement !== urlInp) urlInp.value = cur?.url || '';
@@ -316,7 +395,7 @@ export function createBrowserManager({ api, getCtx, notify, onStateChange = () =
     const tweakBox = host.querySelector('.bd-tweak');
     if (tweakBox) {
       tweakBox.hidden = !(tweakOpen && canReview);
-      const reviewTab = cur ? `${cur.id}:${cur.url}` : '';
+      const reviewTab = cur ? `${cur.id}:${pageIdentity(cur)}` : '';
       if (tweakBox.dataset.tab !== reviewTab) {
         tweakBox.reset();
         tweakBox.dataset.tab = reviewTab;
@@ -387,21 +466,32 @@ export function createBrowserManager({ api, getCtx, notify, onStateChange = () =
 
     const roomSlot = document.getElementById('browser-room-slot');
     if (roomSlot && authed) renderHost(roomSlot, false);
+    if (authed && (showDock || roomSlot)) {
+      if (!revisionTimer && !revisionBusy) scheduleRevisionCheck();
+    } else {
+      clearTimeout(revisionTimer);
+      revisionTimer = null;
+    }
   }
 
   document.addEventListener('click', e => {
     const b = e.target.closest?.('[data-bd]'); if (!b) return;
     const act = b.dataset.bd;
     if (act === 'new-tab') addTab();
-    else if (act === 'sel-tab') { activeId = b.dataset.id; mountAll(); }
-    else if (act === 'close-tab') closeTab(b.dataset.id);
-    else if (act === 'reload') reloadTab();
+    else if (act === 'sel-tab') { activeId = b.dataset.id; mountAll(); scheduleRevisionCheck(); }
+    else if (act === 'close-tab') { closeTab(b.dataset.id); scheduleRevisionCheck(); }
+    else if (act === 'reload') void reloadActiveTab();
+    else if (act === 'copy-tunnel') {
+      const cmd = b.form?.elements?.command?.value || '';
+      if (!cmd) return;
+      navigator.clipboard?.writeText(cmd).then(() => notify('Comando SSH copiado. Cole no terminal.')).catch(() => { b.form?.elements?.command?.select(); notify('Não foi possível copiar automaticamente: use Ctrl+C.', true); });
+    }
     else if (act === 'open-tunnel' && b.dataset.port) void openUrl(`http://127.0.0.1:${b.dataset.port}/`);
     else if (act === 'close-dock') toggleDock(false);
     else if (act === 'expand') { expanded = !expanded; mountAll(); }
     else if (act === 'vp') { const cur = activeTab(); if (cur) { cur.viewport = b.dataset.vp; mountAll(); } }
     else if (act === 'chrome') { const cur = activeTab(); const target = cur?.orig || (cur?.url ? new URL(cur.url, location.href).href : ''); if (!target) return; api('open', { alvo: target, navegador: 'chrome' }).catch(() => api('open', { alvo: target })).then(r => r?.result && notify(r.result)).catch(e => notify(e.message, true)); }
-    else if (act === 'auto') { const cur = activeTab(); if (cur) { cur.autoReload = !cur.autoReload; mountAll(); } }
+    else if (act === 'auto') { const cur = activeTab(); if (cur) { cur.autoReload = !cur.autoReload; mountAll(); scheduleRevisionCheck(); } }
     else if (act === 'tweak') { tweakOpen = !tweakOpen; mountAll(); if (tweakOpen) b.closest('.bd-shell')?.querySelector('.bd-tweak-in')?.focus(); }
     else if (act === 'restore-review') void restoreReview();
     else if (act === 'save-review') {
@@ -423,10 +513,15 @@ export function createBrowserManager({ api, getCtx, notify, onStateChange = () =
       e.preventDefault(); e.stopImmediatePropagation();
       const fields = Object.fromEntries(new FormData(tunnel));
       const command = sshTunnelCommand(fields);
-      if (!command || Number(fields.local) === Number(location.port || 80)) return notify('Confira o servidor e escolha outra porta local.', true);
+      const pvOrigin = getCtx?.()?.state?.previewOrigin || '';
+      const pvPort = (() => { try { return Number(new URL(pvOrigin).port) || 0; } catch { return 0; } })();
+      const localNum = Number(fields.local);
+      if (!command || localNum === Number(location.port || 80) || (pvPort && localNum === pvPort)) return notify('Confira o servidor e escolha outra porta local (entre 1024 e 65535, fora das portas do Code Room).', true);
       tunnel.elements.command.value = command;
       tunnel.elements.command.hidden = false;
       tunnel.elements.command.select();
+      const copyBtn = tunnel.querySelector('[data-bd="copy-tunnel"]');
+      if (copyBtn) copyBtn.hidden = false;
       const button = tunnel.querySelector('[data-bd="open-tunnel"]');
       button.dataset.port = fields.local; button.hidden = false;
       return;
@@ -437,12 +532,12 @@ export function createBrowserManager({ api, getCtx, notify, onStateChange = () =
       const inp = tw.querySelector('.bd-tweak-in'), note = inp?.value.trim() || '';
       const cur = activeTab();
       if (!note || !cur?.url || cur.projectId !== projectId()) return;
-      const review = reviewFields(tw), pid = projectId(), tabUrl = cur.url;
+      const review = reviewFields(tw), pid = projectId(), tabPage = pageIdentity(cur);
       const button = tw.querySelector('[type=submit]');
       button.disabled = true;
       const studio = await readStudioSelection(cur).catch(() => null);
       button.disabled = false;
-      if (pid !== projectId() || activeTab() !== cur || cur.url !== tabUrl || !tw.isConnected || tw.hidden) return;
+      if (pid !== projectId() || activeTab() !== cur || pageIdentity(cur) !== tabPage || !tw.isConnected || tw.hidden) return;
       if (!onTweak?.({ page: studio?.composition || previewReference(cur)?.page, title: cur.title, viewport: cur.viewport || 'desktop', note,
         scene: review.scene || studio?.target, time: review.time || (studio ? `${studio.time.toFixed(3)} s (seleção do HyperFrames)` : ''), region: review.region })) return;
       tweakOpen = false; if (inp) inp.value = ''; mountAll();
@@ -456,6 +551,8 @@ export function createBrowserManager({ api, getCtx, notify, onStateChange = () =
 
   return {
     isOpen: () => open,
+    isFocused: () => open && expanded,
+    exitFocus: () => { if (!expanded) return false; expanded = false; mountAll(); return true; },
     toggleDock,
     openUrl,
     refreshSources,

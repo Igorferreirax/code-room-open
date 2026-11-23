@@ -58,6 +58,9 @@ W, H = 1357, 760
 with Servico(falsos=['codex.exe'], env_extra={'CODE_ROOM_PREVIEW_PORT': str(porta_livre())}) as servico:
     api = servico.api
     Quiet.project = servico.proj
+    static_index = os.path.join(servico.proj, 'index.html')
+    with open(static_index, 'w', encoding='utf-8') as f:
+        f.write('<!doctype html><h1>Prévia inicial</h1>')
     pa = api('projects', {'name': 'Site A', 'path': servico.proj.replace(chr(92), '/'), 'area': 'Programação'})
     pb_dir = tempfile.mkdtemp(prefix='cr-ws-b-'); pb = api('projects', {'name': 'Vídeo B', 'path': pb_dir.replace(chr(92), '/'), 'area': 'Programação'})
     with sync_playwright() as pw:
@@ -70,7 +73,27 @@ with Servico(falsos=['codex.exe'], env_extra={'CODE_ROOM_PREVIEW_PORT': str(port
         pg.evaluate("crGo('room')")
 
         # 1) Navegador + Nico abertos, padrão: o Nico encaixa ao lado (não cobre a prévia)
-        pg.click('[data-act=browser-toggle]'); pg.wait_for_selector('#browser-dock:not([hidden])'); pg.click('[data-act=asst-toggle]'); pg.wait_for_selector('#chat:not([hidden])'); pg.wait_for_selector('#shell.ws-nico-dock.main-narrow')
+        pg.bring_to_front()
+        with pg.expect_response(lambda res: 'preview-info?revision=1' in res.url and res.ok, timeout=45000):
+            pg.click('[data-act=browser-toggle]')
+        static_heading = pg.frame_locator('#browser-dock iframe.bd-iframe').locator('h1')
+        expect(static_heading).to_have_text('Prévia inicial')
+        check('Navegador abre diretamente o index.html do projeto', True)
+        with open(static_index, 'w', encoding='utf-8') as f:
+            f.write('<!doctype html><h1>Prévia atualizada ao salvar</h1>')
+        expect(static_heading).to_have_text('Prévia atualizada ao salvar', timeout=10000)
+        check('Auto mostra uma edição salva sem esperar tarefa concluir', True)
+        auto = pg.locator('#browser-dock [data-bd=auto]')
+        auto.click()
+        expect(auto).to_have_attribute('aria-pressed', 'false')
+        with open(static_index, 'w', encoding='utf-8') as f:
+            f.write('<!doctype html><h1>Prévia pausada</h1>')
+        pg.wait_for_timeout(1900)  # janela maior que o intervalo de consulta
+        expect(static_heading).to_have_text('Prévia atualizada ao salvar')
+        auto.click()
+        expect(static_heading).to_have_text('Prévia pausada', timeout=10000)
+        check('Auto respeita a pausa e busca a versão atual ao voltar', True)
+        pg.click('[data-act=asst-toggle]'); pg.wait_for_selector('#chat:not([hidden])'); pg.wait_for_selector('#shell.ws-nico-dock.main-narrow')
         wait_until(lambda: not overlap(rect(pg, '#chat'), rect(pg, '#browser-dock')), 'Navegador e Nico encaixados')
         rc, rb, rm = rect(pg, '#chat'), rect(pg, '#browser-dock'), rect(pg, '.main')
         check('Navegador e Nico abertos: o Nico encaixa ao lado e não cobre o Navegador', rc and rb and not overlap(rc, rb) and rc['r'] >= W - 2, (rc, rb))
@@ -80,16 +103,23 @@ with Servico(falsos=['codex.exe'], env_extra={'CODE_ROOM_PREVIEW_PORT': str(port
         cols = pg.evaluate("(() => { const c = document.querySelector('.cols.c-2-1'); return c ? getComputedStyle(c).gridTemplateColumns.split(' ').length : 0 })()")
         check('Sala estreita: a coluna lateral vai para baixo em vez de espremer o Canvas', cols == 1, cols)
         check('sem rolagem lateral', pg.evaluate('document.documentElement.scrollWidth <= innerWidth'))
+        focus = pg.locator('#browser-dock [data-bd=expand]')
+        focus.click()
+        expect(focus).to_have_attribute('aria-pressed', 'true')
+        expect(pg.locator('#chat')).to_be_hidden()
+        focus.click()
+        expect(pg.locator('#chat')).to_be_visible()
+        check('Modo Foco da prévia recolhe o Nico e restaura o painel ao sair', True)
 
         # 2) Prévia de um servidor local: origem própria, sandbox, sem sessão nem API do painel
         pg.fill('#browser-dock .bd-url', f'http://localhost:{dev_port}/#project/site-a'); pg.keyboard.press('Enter')
         ifr = pg.locator('#browser-dock iframe.bd-iframe').first
-        ifr.wait_for()
+        expect(ifr).to_have_attribute('src', re.compile(rf'/lp/{dev_port}/|127\.0\.0\.1:{dev_port}/'))
         src, sb = ifr.get_attribute('src') or '', ifr.get_attribute('sandbox') or ''
         # servidor que aceita moldura abre direto na própria origem (como no Chrome); os que proíbem seguem pelo proxy /lp
         check('a prévia abre numa origem própria, não na do painel', src.startswith('http://127.0.0.1:') and f':{servico.port}/' not in src and ('/lp/' in src or src.startswith(f'http://127.0.0.1:{dev_port}/')), src[:80])
         check('o iframe da prévia tem sandbox', 'allow-scripts' in sb and 'allow-top-navigation' not in sb, sb)
-        pg.frame_locator('#browser-dock iframe.bd-iframe').locator('h1').wait_for(timeout=12000)
+        expect(pg.frame_locator('#browser-dock iframe.bd-iframe').locator('h1')).to_have_text(re.compile('do meu site$'), timeout=12000)
         fr = next((f for f in pg.frames if '/lp/' in (f.url or '') or (f.url or '').startswith(f'http://127.0.0.1:{dev_port}/')), None)
         if fr:
             fr.wait_for_selector('h1', timeout=8000)
@@ -156,6 +186,7 @@ with Servico(falsos=['codex.exe'], env_extra={'CODE_ROOM_PREVIEW_PORT': str(port
         pg.click('[data-act=ws-menu]'); pg.click('[data-act=ws-focus]'); pg.wait_for_selector('#shell.ws-focus')
         check('Modo Foco recolhe Atividade, Missão e Supervisor', pg.locator('.activity-card:visible').count() == 0)
         pg.click('[data-act=ws-menu]'); pg.click('[data-act=ws-preset][data-id=video]'); pg.wait_for_selector('#shell.ws-bd-center')
+        wait_until(lambda: rect(pg, '#browser-dock')['w'] > W * 0.5, 'largura final do Espaço Vídeo')
         rb, rc = rect(pg, '#browser-dock'), rect(pg, '#chat')
         check('Espaço Vídeo: a prévia ocupa o centro e o Nico fica ao lado', rb and rc and rb['w'] > W * 0.5 and not overlap(rb, rc) and 'Vídeo' in pg.inner_text('[data-act=ws-menu]'), (rb, rc))
         n_ifr = pg.locator('#browser-dock iframe').count()

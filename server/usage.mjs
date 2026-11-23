@@ -72,6 +72,7 @@ export function agyFromUsage(text, observedAt = new Date().toISOString()) {
 }
 
 let codexSnapshot = null;
+export function invalidateCodexLimits() { codexSnapshot = null; }
 export function limitsView(store) {
   const now = Date.now(), home = process.env.CODEX_HOME || '';
   if (codexSnapshot?.home !== home || now - codexSnapshot.at >= 15000) {

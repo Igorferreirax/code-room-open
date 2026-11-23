@@ -4,7 +4,7 @@ import { mkdtemp, writeFile, rm, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { validateHermes, saveHermesFile, loadHermesFile, clearHermesFile, sshArgs, explainSsh, testHermes, findSsh, HERMES_FILE } from '../server/hermes.mjs';
-import { setHermesDir, connectors, command } from '../server/connectors.mjs';
+import { setHermesDir, connectors, invalidateConnectors, command } from '../server/connectors.mjs';
 
 const ok = { host: 'ubuntu@meu-servidor.com', port: '2222', key: 'C:/Users/x/.ssh/id_ed25519', bin: '/usr/local/bin/hermes' };
 const exists = () => true;
@@ -79,7 +79,7 @@ test('hermes: a configuração do app vira o conector remoto e o comando usa o s
     await writeFile(keyFile, 'x'); setHermesDir(dir);
     const antes = connectors().find(c => c.id === 'hermes');
     if (!findSsh()) { assert.equal(antes.remote, null); return; }   // máquina sem OpenSSH
-    if (!antes.remote || antes.remote.source !== 'app') saveHermesFile(dir, { ...ok, key: keyFile });
+    if (!antes.remote || antes.remote.source !== 'app') { saveHermesFile(dir, { ...ok, key: keyFile }); invalidateConnectors(); }
     const h = connectors().find(c => c.id === 'hermes'); assert.equal(h.remote.source, 'app'); assert.equal(h.remote.host, 'ubuntu@meu-servidor.com'); assert.equal(h.remote.port, '2222');
     const cmd = command({ provider: 'hermes', mode: 'read' }, 'faça X', { timeoutMs: 120000 });
     assert.equal(cmd.input, 'faça X', 'o prompt vai pela entrada padrão, nunca na linha de comando');

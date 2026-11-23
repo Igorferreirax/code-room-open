@@ -39,7 +39,7 @@ public class CrNicoMesa : Form {
   protected override bool ShowWithoutActivation { get { return true; } }
   protected override CreateParams CreateParams { get { CreateParams cp = base.CreateParams; cp.ExStyle |= 0x80000 | 0x08000000 | 0x80 | 0x8; return cp; } }
 
-  public static CrNicoMesa Eu; public static Action AoAbrir; public static Action<string> AoPedir;
+  public static CrNicoMesa Eu; public static bool Ligado = true; public static Action AoAbrir; public static Action AoEsconder; public static Action<string> AoPedir;
   static string Base = "", ChaveArq = "", PosArq = "";
   static IntPtr Janela = IntPtr.Zero;
   static string Titulo = "";
@@ -71,6 +71,7 @@ public class CrNicoMesa : Form {
     try { string[] p = File.ReadAllText(PosArq).Split(','); livre = new Point(int.Parse(p[0]), int.Parse(p[1])); temLivre = Screen.FromPoint(livre).WorkingArea.Contains(livre); } catch {}
     menu = new ContextMenuStrip();
     menu.Items.Add("Conversar com o Nico", null, delegate { if (AoAbrir != null) AoAbrir(); });
+    menu.Items.Add("Esconder o Nico de mesa", null, delegate { Ligado = false; if (AoEsconder != null) AoEsconder(); });
     quadro = new System.Windows.Forms.Timer(); quadro.Interval = 180; quadro.Tick += delegate { Quadro(); }; quadro.Start();
   }
 
@@ -103,6 +104,11 @@ public class CrNicoMesa : Form {
     return SetForegroundWindow(Janela) || GetForegroundWindow() == Janela;
   }
   public static bool DeveFlutuar(int estado, string tela) {
+    return DeveFlutuar(estado, tela, false, false);
+  }
+  public static bool DeveFlutuar(int estado, string tela, bool vozAtiva, bool frente) {
+    if (!frente && vozAtiva) return true;
+    if (!Ligado) return false;
     return estado == 0 || (estado == 2 && tela == "escondida");
   }
 
@@ -129,7 +135,7 @@ public class CrNicoMesa : Form {
     // A janela nativa prevalece ao minimizar. A presença cobre abas fora do app.
     string tela = Txt(p, "tela");
     if (st == 2 && tela == "frente") frente = true;
-    int novo = DeveFlutuar(st, tela) ? 2 : 0;
+    int novo = DeveFlutuar(st, tela, ouvindo || escrevendo, frente) ? 2 : 0;
     if (novo != modo) Mudar(novo);
     int running = Num(p, "running"), approvals = Num(p, "approvals");
     if (prevRunning > 0 && running == 0 && approvals == 0) { doneT = 2.5; jump = 1; }
@@ -278,5 +284,10 @@ if ($iconPath -and (Test-Path -LiteralPath $iconPath)) {
   try { [CodeRoom.IconeJanela]::Configure($iconPath, $port, $reabrir) } catch {}
 }
 [CrNicoMesa]::Iniciar($port, $env:CODE_ROOM_DATA)
+$bolhaItem = New-Object System.Windows.Forms.ToolStripMenuItem('Nico de mesa'); $bolhaItem.CheckOnClick = $true; $bolhaItem.Checked = $true
+$bolhaItem.add_Click({ [CrNicoMesa]::Ligado = $bolhaItem.Checked })
 [CrNicoMesa]::AoAbrir = [Action] { Invoke-AbrirNico }
+[CrNicoMesa]::AoEsconder = [Action] { $bolhaItem.Checked = $false }
 [CrNicoMesa]::AoPedir = [Action[string]] { param($o) $ni.ShowBalloonTip(6000, 'Code Room precisa de você', $(if ($o) { "$o. Abra o Code Room para permitir ou negar." } else { 'Um agente pediu permissão. Abra o Code Room para responder.' }), [System.Windows.Forms.ToolTipIcon]::Warning) }
+$idxInicio = $menu.Items.IndexOf($inicio)
+if ($idxInicio -ge 0) { $menu.Items.Insert($idxInicio, $bolhaItem) } else { [void]$menu.Items.Add($bolhaItem) }

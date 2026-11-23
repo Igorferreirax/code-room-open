@@ -11,10 +11,14 @@ import { loadHermesFile, sshArgs, findSsh } from './hermes.mjs';
 import { claudeBrowserArgs, codexBrowserArgs, findLocalPlaywright, playwrightServer } from './browseruse.mjs';
 
 export function executable(name, candidates = []) {
-  return [...candidates, ...(process.env.PATH || '').split(delimiter).map(d => join(d, process.platform === 'win32' ? name + '.exe' : name))].find(p => p && existsSync(p)) || null;
+  const bin = process.platform === 'win32' ? name + '.exe' : name;
+  const dirs = [...new Set((process.env.PATH || '').split(delimiter).filter(Boolean))];
+  return [...candidates, ...dirs.map(d => join(d, bin))].find(p => p && existsSync(p)) || null;
 }
 // Hermes Agent roda em um servidor remoto (via SSH). Host, chave e caminho vêm do wrapper que você já usa (hermes.bat); nada disso é copiado para o banco.
-let hermesDir = null; export const setHermesDir = d => { hermesDir = d; };
+let hermesDir = null, connCache = null;
+export const invalidateConnectors = () => { connCache = null; };
+export const setHermesDir = d => { hermesDir = d; connCache = null; };
 function hermesConfig() {
   try {
     const saved = loadHermesFile(hermesDir);   // configuração feita dentro do app (Conexões) tem prioridade sobre o hermes.bat
@@ -26,15 +30,20 @@ function hermesConfig() {
   } catch { return null; }
 }
 export const REMOTE_PROVIDERS = ['hermes']; // não enxergam arquivos deste computador
-export function connectors() {
+export function connectors({ fresh = false } = {}) {
+  const custom = customConnectors();
+  const key = `${process.env.PATH || ''}\0${hermesDir || ''}\0${custom.map(c => `${c.id}:${c.path || ''}`).join('|')}`;
+  if (!fresh && connCache && connCache.key === key && Date.now() < connCache.expires) return connCache.value;
   const home = homedir(), hermes = hermesConfig();
-  return [
+  const value = [
     { id: 'codex', name: 'Codex', path: executable('codex', [join(home, 'AppData', 'Local', 'Programs', 'OpenAI', 'Codex', 'bin', 'codex.exe')]), skills: 'Configuração nativa + skills selecionadas', permissions: 'Sandbox somente leitura ou escrita no projeto. Aprovações interativas ainda não disponíveis.', capabilities: { resume: true, interactiveApproval: false, reportsModel: false, reportsCost: false, cancel: 'process-tree' } },
     { id: 'claude', name: 'Claude Code', path: executable('claude', [join(home, 'AppData', 'Roaming', 'npm', 'node_modules', '@anthropic-ai', 'claude-code', 'bin', 'claude.exe'), join(home, '.local', 'bin', 'claude.exe')]), skills: 'Configuração nativa + skills selecionadas', permissions: 'Políticas nativas; solicitações adicionais são negadas nesta versão.', capabilities: { resume: true, interactiveApproval: false, reportsModel: true, reportsCost: true, cancel: 'process-tree' } },
     { id: 'agy', name: 'Antigravity (Gemini)', path: executable('agy', [join(home, 'AppData', 'Local', 'agy', 'bin', 'agy.exe')]), skills: 'Skills selecionadas entram no prompt', permissions: 'Modo plano (leitura) ou aceitar edições no projeto. Aprovações interativas não estão disponíveis.', capabilities: { resume: true, interactiveApproval: false, reportsModel: false, reportsCost: false, cancel: 'process-tree' } },
     { id: 'hermes', name: 'Hermes Agent (servidor remoto)', path: hermes?.ssh || null, remote: hermes, skills: 'Skills selecionadas entram no prompt (só texto)', permissions: 'Roda isolado em um servidor remoto: NÃO enxerga arquivos deste computador. Só leitura e texto. Não é usado em projetos Financeiro.', capabilities: { resume: false, interactiveApproval: false, reportsModel: true, reportsCost: false, cancel: 'process-tree' } },
-    ...customConnectors(),
+    ...custom,
   ];
+  connCache = { key, value, expires: Date.now() + 5000 };
+  return value;
 }
 
 const CLI_ACTION_ARGS = Object.freeze({ codex: { login: ['login'] }, claude: { login: ['auth', 'login'] }, agy: { login: [] }, kiro: { login: ['login'], update: ['update'] } });

@@ -10,13 +10,26 @@ do meio (0.**3**.0).
 ## [Não lançado]
 
 ### Adicionado
+- **Modo Foco** no Navegador e no Canvas, com painéis recolhidos temporariamente. A última entrega do projeto aparece no Nico com ações para abrir a prévia, ver alterações e reverter quando houver ponto de restauração.
+- **Consumo por tentativa** na tela de execução, com CLI, modelo solicitado, modelo reportado, duração, tokens informados e troca por cota.
+- **Produção diária por canal**: o passo Postador da Receita usa os apelidos das contas para criar propostas sujeitas a aprovação individual. A rotina confere o projeto da receita e evita sobrepor rodadas. [Modelo de rotina](docs/ROTINA-DE-CANAL.md).
 - **Celular em quatro destinos** (Hoje, Tarefas, Entregas, Nico; `public/mobile-ui.js`): acompanhar e cancelar tarefas, abrir prévias, aprovar entregas e pedir ajuste (com o tempo atual do vídeo no comentário). Roteiro novo `scripts/ui_mobile.py`.
+- **Atalho `Ctrl+Alt+N` e identidade da janela no Windows**: abre o chat do Nico sem iniciar a voz; a janela dedicada recebe o ícone e a identidade do Code Room na barra de tarefas (`scripts/icone-janela.cs`).
+- **Workspace salvo no servidor por projeto**: o layout sobrevive à troca de navegador ou porta, o Início mostra o contador de tarefas em execução / limite da fila, o Espaço Vídeo mostra o indicador de produção ativa, o botão **🎯 Ajustar** lê a composição e o tempo da seleção no HyperFrames Studio (em `127.0.0.1`) e o Navegador interno inclui o gerador de comando de túnel SSH (com cópia rápida).
+- **Leitura de cota do Antigravity e política no servidor**: botão *Atualizar leitura do Antigravity*, opção *Poupar cota* por provedor e preferências de execução direta e troca por cota guardadas no servidor.
 
 ### Alterado
+- **Navegador interno**: abre o `index.html` do projeto em uma aba vazia e atualiza a prévia estática ao salvar arquivos com o Auto ligado.
 - Início: o banner da sala voltou ao topo, acima da caixa do chat, e a saudação “O que vamos fazer hoje?” voltou.
 - Nico no Espaço Padrão encaixa ao lado sempre que a tela é larga e a página cabe (antes flutuava por cima do Início e cobria o botão de enviar).
-- Aviso “Outro Code Room aberto” quando outra cópia (ex.: a instalada ao lado da de desenvolvimento) responde nas portas 4780–4790: duas cópias disputam portas e confundem qual está em uso. Só olha 127.0.0.1.
-- Nico consulta status e roda comandos locais sem esperar a varredura de skills; o compositor não é recriado sem mudança estrutural; critérios com Fechar e Esc.
+- Orquestração: Nico sugere a menor equipe adequada em somente leitura exigindo aprovação explícita; o Supervisor ordena e revalida dependências em transação; a troca automática por cota fica restrita a consultas simples elegíveis.
+- Abertura (`scripts/start.ps1`): detecta o Code Room ativo em qualquer porta de 4780 a 4799 com consulta leve (`/api/whoami`) e foca a janela exata do navegador sem confundir com pastas ou editores.
+- Aviso “Outro Code Room aberto” quando outra cópia (ex.: a instalada ao lado da de desenvolvimento) responde nas portas 4780–4799: duas cópias disputam portas e confundem qual está em uso. Só olha 127.0.0.1.
+- Nico consulta status e roda comandos locais sem esperar a varredura de skills; aplicar cartões de ação no chat só escaneia skills quando a ação mexe em skills, tem trava contra clique duplo com retorno visual imediato (“Aplicando…”) e usa cache compartilhado de skills (com aquecimento em segundo plano no boot) também no executor de tarefas.
+- Desempenho da interface e do serviço: `render()` desktop compara o HTML antes de recriar topo, menu lateral, abas, página, painel, gaveta, boas-vindas e canvas (elimina piscadas e perda de foco em eventos SSE); `refresh()` coalesce chamadas concorrentes e atualiza apenas fluxos ativos; `connectors()` usa cache curto invalidado quando `PATH`, provedores ou Hermes mudam; `scanSkills` resolve o caminho canônico por raiz e ignora diretórios de build/dependências (`node_modules`, `.git`, etc.).
+- Seletor de IA/modelo do Nico e dos Agentes: o Codex agora lista todos os modelos disponíveis em `models_cache.json` (além do padrão do `config.toml`), o painel do Nico ganhou lista `<select>` de modelos sincronizada (sem esconder opções no `<datalist>` do Chrome), trocar de IA não carrega mais o modelo da IA anterior (ex.: `sonnet` no Codex) e o servidor recusa modelos incompatíveis com a IA escolhida.
+- Conforto visual em telas de notebook (`Ctrl+0`): barra de modo do Nico compactada e integrada à rolagem do chat, campo de mensagem com altura máxima proporcional à tela, barra superior responsiva sem sobreposição e respiro no rodapé para a Rádio Lo-Fi não cobrir o texto.
+- O compositor não é recriado sem mudança estrutural; critérios com Fechar e Esc.
 
 ### Segurança
 - Celular pareado só alcança uma lista fechada de rotas; o estado e os eventos dele são montados do zero (sem campos do computador). Pedir ajuste numa entrega já revisada é recusado.

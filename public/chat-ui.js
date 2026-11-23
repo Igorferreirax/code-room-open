@@ -39,12 +39,15 @@ export function presetBar(ctx) {
 export function aiPanel(ctx) {
   if (!ctx.ui?.aiOpen) return '';
   const a = ctx.asst || {}, prov = ctx.ui.aiProv || a.provider, info = ctx.ui.aiModels?.[prov], same = prov === a.provider;
-  const models = info?.models || [], efforts = info?.efforts || [], curModel = same ? a.model || '' : '', curEffort = same ? a.effort || '' : '';
+  const models = info?.models || [], efforts = info?.efforts || [];
+  const curModel = a.models?.[prov] ?? (same ? a.model || '' : ''), curEffort = a.efforts?.[prov] ?? (same ? a.effort || '' : '');
+  const hasPick = models.some(m => m.id === curModel), pickVal = hasPick ? curModel : (curModel ? `__custom__:${curModel}` : '');
+  const customOption = !hasPick && curModel ? `<option value="${esc(pickVal)}" selected>Personalizado (${esc(curModel)})</option>` : '';
   return `<div class="cw-ai" id="cw-ai" role="group" aria-label="IA, modelo e esforço do Assistente">
     <label class="f small">IA<select id="asst-ai-prov">${(a.connected || []).map(p => `<option value="${esc(p)}" ${p === prov ? 'selected' : ''}>${esc(provLabel(a, p))}</option>`).join('')}</select></label>
-    <label class="f small">Modelo<input id="asst-ai-model" list="asst-ai-models" value="${esc(curModel)}" placeholder="padrão da conta" autocomplete="off" spellcheck="false"><datalist id="asst-ai-models">${models.map(m => `<option value="${esc(m.id)}">${esc(m.label || m.id)}</option>`).join('')}</datalist></label>
-    ${efforts.length ? `<label class="f small">Esforço<select id="asst-ai-effort"><option value="">padrão</option>${efforts.map(e => `<option value="${esc(e.id)}" ${e.id === curEffort ? 'selected' : ''}>${esc(e.label || e.id)}</option>`).join('')}</select></label>` : ''}
-    <p class="small muted">${info ? (models.length ? 'Escolha da lista ou escreva o nome; vazio usa o padrão da sua conta.' : 'Não achei a lista de modelos desta IA; escreva o nome ou deixe vazio.') : 'Carregando os modelos…'} Vale a partir da próxima mensagem; esforço maior gasta mais cota.</p>
+    ${efforts.length ? `<label class="f small">Esforço<select id="asst-ai-effort"><option value="">padrão</option>${efforts.map(e => `<option value="${esc(e.id)}" ${e.id === curEffort ? 'selected' : ''}>${esc(e.label || e.id)}</option>`).join('')}</select></label>` : '<span></span>'}
+    <div class="f small cw-ai-model-box"><label for="asst-ai-model">Modelo</label>${models.length ? `<select id="asst-ai-model-pick" aria-label="Escolher modelo da lista"><option value="" ${!pickVal ? 'selected' : ''}>Padrão da conta</option>${customOption}${models.map(m => `<option value="${esc(m.id)}" ${m.id === pickVal ? 'selected' : ''}>${esc(m.label || m.id)}</option>`).join('')}</select>` : ''}<input id="asst-ai-model" data-prov="${esc(prov)}" list="asst-ai-models" value="${esc(curModel)}" placeholder="${models.length ? 'ou digite outro ID (vazio = padrão)' : 'padrão da conta'}" autocomplete="off" spellcheck="false"><datalist id="asst-ai-models">${models.map(m => `<option value="${esc(m.id)}">${esc(m.label || m.id)}</option>`).join('')}</datalist></div>
+    <p class="small muted">${info ? (models.length ? 'Escolha um modelo da lista acima ou escreva outro ID; vazio usa o padrão da conta.' : 'Não achei a lista de modelos desta IA; escreva o nome ou deixe vazio.') : 'Carregando os modelos…'} Vale a partir da próxima mensagem; esforço maior gasta mais cota.</p>
     <label class="f check small cw-free"><input type="checkbox" id="asst-ai-free" ${a.unrestricted ? 'checked' : ''}> Executar sem perguntar (modo irrestrito, só no Piloto)</label>
     <div class="btn-row"><button type="button" class="btn sm" data-act="asst-ai-save">Usar</button><button type="button" class="btn ghost sm" data-act="asst-ai">Cancelar</button></div></div>`;
 }

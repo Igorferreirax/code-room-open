@@ -6,7 +6,7 @@ import { createTask } from './tasks.mjs';
 import { hostActionAllowed } from './access-policy.mjs';
 import { KNOWN_CAPABILITIES } from './supervisor.mjs';
 import { ROLES } from './orchestrator.mjs';
-import { cleanModel, cleanEffort } from './effort.mjs';
+import { cleanModel, cleanEffort, modelMismatch, checkModelForProvider } from './effort.mjs';
 import { cleanBrowser, BROWSER_LABEL } from './browseruse.mjs';
 import { validateRoutine } from './routines.mjs';
 import { STYLES } from './channels.mjs';
@@ -610,7 +610,8 @@ export class Assistant {
     const id = `assistant-${provider}`, base = { id, name: 'Assistente', role: 'Ajuda dentro do Code Room', room: 'Assistente', provider, model: '', instructions: '', internal: true };
     // Leitura (padrão) ou piloto: o agente interno é regravado a cada pergunta para refletir a escolha atual da pessoa.
     // Modelo e esforço escolhidos pela pessoa no seletor do chat (vazio = padrão da conta dessa IA).
-    const choice = { model: this.s.models?.[provider] || '', effort: this.s.efforts?.[provider] || '' };
+    const rawModel = this.s.models?.[provider] || '';
+    const choice = { model: modelMismatch(provider, rawModel) ? '' : rawModel, effort: this.s.efforts?.[provider] || '' };
     const want = pilot
       ? { mode: 'write', unrestricted: !!this.s.unrestricted && ['claude', 'codex', 'agy'].includes(provider), skillIds: [], commands: PILOT_COMMANDS, mcpTools: provider === 'claude' ? this.mcpFn() : [], browser: provider === 'claude' ? 'chrome' : provider === 'codex' ? 'isolado' : 'off', skillTool: provider === 'claude', web: provider === 'claude', capabilities: [], ...choice }
       : { mode: 'read', unrestricted: false, skillIds: [], commands: [], mcpTools: [], browser: 'off', skillTool: false, web: false, capabilities: [], ...choice };
@@ -631,9 +632,10 @@ export class Assistant {
     if (this.s.briefedAt && manual.hash && this.s.manualHash !== manual.hash) this.#save({ manualHash: manual.hash });   // manual novo: o Nico já usa em cada resposta; atualiza em silêncio, sem pedir para se apresentar de novo
     const s = this.s, w = await this.worldFn({ includeSkills: false });
     const taskOf = id => id ? this.store.get('tasks', id) : null, pt = taskOf(s.pending?.taskId), bt = taskOf(s.briefing?.taskId);
+    const safeModels = Object.fromEntries(Object.entries(s.models || {}).map(([k, v]) => [k, modelMismatch(k, v) ? '' : (v || '')]));
     return {
       manual: { available: !manual.missing, hash: manual.hash }, briefed: !!s.briefedAt, stale: !!s.briefedAt && !!manual.hash && s.manualHash !== manual.hash,
-      name: cleanName(s.name), autonomy: s.autonomy === 'ask' ? 'ask' : 'pilot', unrestricted: !!s.unrestricted, model: s.models?.[s.provider] || '', effort: s.efforts?.[s.provider] || '', ...(f => ({ desktopPath: f.desktop, downloadsPath: f.downloads, documentsPath: f.documents }))(knownFolders()), briefedAt: s.briefedAt, knowledge: s.knowledge || '', provider: s.provider, connected: [...w.connected].filter(validProvider), providerNames: w.providerNames || {},
+      name: cleanName(s.name), autonomy: s.autonomy === 'ask' ? 'ask' : 'pilot', unrestricted: !!s.unrestricted, model: safeModels[s.provider] || '', effort: s.efforts?.[s.provider] || '', models: safeModels, efforts: s.efforts || {}, ...(f => ({ desktopPath: f.desktop, downloadsPath: f.downloads, documentsPath: f.documents }))(knownFolders()), briefedAt: s.briefedAt, knowledge: s.knowledge || '', provider: s.provider, connected: [...w.connected].filter(validProvider), providerNames: w.providerNames || {},
       messages: (s.messages || []).map(m => {
         const t = m.role === 'assistant' && m.taskId ? taskOf(m.taskId) : null;
         const thumbs = t && this.thumbsFor ? this.thumbsFor(t) : [];
@@ -665,7 +667,9 @@ export class Assistant {
         const tid = p.threadId || this.s.thread?.id, inActive = tid === (this.s.thread?.id || tid), msgs = inActive ? [...(this.s.messages || [])] : [...((this.s.others || []).find(o => o.id === tid)?.messages || [])];
         const putMsgs = extra => inActive ? this.#save({ ...extra, messages: msgs }) : this.#save({ ...extra, others: (this.s.others || []).map(o => o.id === tid ? { ...o, messages: msgs } : o) });
         if (t?.status === 'completed') {
-          const { text, actions } = parseActions(answerOf(t)), w = await this.worldFn();
+          const { text, actions } = parseActions(answerOf(t));
+          const needSkills = actions.some(a => ['definir_skills', 'criar_skill'].includes(a?.acao));
+          const w = await this.worldFn({ includeSkills: needSkills });
           const planned = { agents: [], teams: [], projects: [], skills: [] }, fixes = [], focusProject = p.projectId ? this.store.get('projects', p.projectId)?.name || '' : '', acts = actions.map(proposal => {
             const { raw, n, notes } = fixProposal(proposal, w, planned, { focusProject }); fixes.push(...notes);
             if (!n) return { raw, n };
@@ -752,8 +756,10 @@ export class Assistant {
         this.#save({ ...extraSave, messages: [...(s.messages || []), { id: randomUUID(), role: 'user', text: q, at, context }, { id: randomUUID(), role: 'assistant', text: reply, at, local: true, actions: [] }], error: null });
         return this.status();
       }
-      const w0 = await this.worldFn({ includeSkills: false }), al = proactiveAlerts(w0).filter(a => !(s.dismissedAlerts || []).includes(a.id)), reply = /^\/celular\s*$/i.test(q) && this.phoneHelp ? await this.phoneHelp().catch(e => 'Não consegui ler a rede agora: ' + e.message) : localCommand(q, w0, al);
-      if (reply) { if (!s.pending) s = this.#activateProjectThread(scopeId); const at = new Date(this.now()).toISOString(), context = { ...(scopeId ? { projectId: scopeId } : {}), project: focusProject?.name || '', screen: !!screenLine(screen).trim(), obsidianNotes: 0 }; this.#save({ messages: [...(s.messages || []), { id: randomUUID(), role: 'user', text: q, at, context }, { id: randomUUID(), role: 'assistant', text: reply, at, local: true, actions: [] }], error: null }); return this.status(); } }
+      if (q.startsWith('/')) {
+        const w0 = await this.worldFn({ includeSkills: false }), al = proactiveAlerts(w0).filter(a => !(s.dismissedAlerts || []).includes(a.id)), reply = /^\/celular\s*$/i.test(q) && this.phoneHelp ? await this.phoneHelp().catch(e => 'Não consegui ler a rede agora: ' + e.message) : localCommand(q, w0, al);
+        if (reply) { if (!s.pending) s = this.#activateProjectThread(scopeId); const at = new Date(this.now()).toISOString(), context = { ...(scopeId ? { projectId: scopeId } : {}), project: focusProject?.name || '', screen: !!screenLine(screen).trim(), obsidianNotes: 0 }; this.#save({ messages: [...(s.messages || []), { id: randomUUID(), role: 'user', text: q, at, context }, { id: randomUUID(), role: 'assistant', text: reply, at, local: true, actions: [] }], error: null }); return this.status(); }
+      } }
     if (!s.briefedAt) throw new Error('Antes, apresente o Code Room à sua IA (botão “Apresentar”).'); if (s.pending) throw new Error('Aguarde a resposta anterior.');
     s = this.#activateProjectThread(scopeId);
     const w = await this.worldFn(), manual = loadManual(this.root), pilot = s.autonomy !== 'ask' && focusProject?.area !== 'Financeiro' && !readOnly;
@@ -846,7 +852,7 @@ export class Assistant {
   async setProvider(p, { model, effort, unrestricted } = {}) {
     if (!validProvider(p)) throw new Error('IA inválida.'); const w = await this.worldFn({ includeSkills: false }); if (!w.connected.has(p)) throw new Error('Essa IA não está instalada.');
     const patch = { provider: p };
-    if (model !== undefined) patch.models = { ...(this.s.models || {}), [p]: cleanModel(model ?? '') };
+    if (model !== undefined) patch.models = { ...(this.s.models || {}), [p]: checkModelForProvider(p, model ?? '') };
     if (effort !== undefined) patch.efforts = { ...(this.s.efforts || {}), [p]: cleanEffort(p, effort ?? '') };
     if (unrestricted !== undefined) patch.unrestricted = unrestricted === true;   // Nico executa sem perguntar (só no Piloto; nunca com Financeiro em foco)
     this.#save(patch); return this.status();
@@ -868,7 +874,8 @@ export class Assistant {
   async #applyCore(msgId, idx, { auto = false, guard = null } = {}) {
     const found = this.#findMsg(msgId), a = found?.msg?.actions?.find(x => x.idx === Number(idx));
     if (!a) throw new Error('Ação não encontrada.'); if (a.status !== 'pending') throw new Error('Esta ação já foi tratada.');
-    const w = await this.worldFn(), r = normalizeAction(a.raw || {}, w); if (!r || !r.valid) throw new Error(r?.error || 'A ação deixou de ser válida.');
+    const needSkills = ['definir_skills', 'criar_skill'].includes(a.raw?.acao || a.type);
+    const w = await this.worldFn({ includeSkills: needSkills }), r = normalizeAction(a.raw || {}, w); if (!r || !r.valid) throw new Error(r?.error || 'A ação deixou de ser válida.');
     guard?.(r);   // regra de quem pede (celular, de fora) checada na MESMA ação que vai executar, já normalizada
     let result = '', projectId = null, taskView = null, browserUrl = null;
     if (r.type === 'criar_equipe') {

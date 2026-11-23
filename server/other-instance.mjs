@@ -3,7 +3,7 @@
 // portas (a prévia da segunda vai para uma porta aleatória) e confundem quem está usando. Só olha 127.0.0.1.
 import http from 'node:http';
 
-export const NEAR_PORTS = Array.from({ length: 11 }, (_, i) => 4780 + i);
+export const NEAR_PORTS = Array.from({ length: 20 }, (_, i) => 4780 + i);
 
 function looksLikeCodeRoom(port, timeout) {
   return new Promise(done => {

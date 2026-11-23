@@ -14,10 +14,11 @@ import { acquireInstanceLock } from '../server/single-instance.mjs';
 import { buildFolderUndo, undoFolderMoves } from '../server/folder-undo.mjs';
 import { getPolicy, savePolicy, quotaHeadroom, aletheCommandReport, startComparison, pickFallbackProvider } from '../server/alethe-playbook.mjs';
 import { stripSelfIntro, canAutoApplyInPilot, Assistant, loadManual } from '../server/assistant.mjs';
-import { agyFromUsage } from '../server/usage.mjs';
+import { agyFromUsage, limitsView, invalidateCodexLimits } from '../server/usage.mjs';
 import { Orchestrator } from '../server/orchestrator.mjs';
 import { Updates } from '../server/updates.mjs';
-import { isLeadAgent, pendingList } from '../public/views.js';
+import { isLeadAgent, pendingList, viewRoom, panelContext } from '../public/views.js';
+import { canvasHtml } from '../public/canvas.js';
 import { adaptPreviewUrl, sshTunnelCommand } from '../public/browser-dock.js';
 import { scanProjectPages, liveContentType } from '../server/live-preview.mjs';
 import { captureTaskCheckpoint, revertTaskChanges } from '../server/task-checkpoint.mjs';
@@ -26,6 +27,8 @@ import { extractSceneNumber, groupStoryboardScenes } from '../public/storyboard-
 import { validateTaskArtifacts, detectTaskDomain, qaSummaryBadge } from '../server/quality-gates.mjs';
 import { extractArtifacts } from '../public/artifacts-studio.js';
 import { buildZip, readZipEntries } from '../server/zip-writer.mjs';
+import { modelMismatch, checkModelForProvider } from '../server/effort.mjs';
+import { aiPanel } from '../public/chat-ui.js';
 import { execFileSync } from 'node:child_process';
 import { tempDir } from './helpers.mjs';
 
@@ -338,7 +341,90 @@ test('Antigravity: conserva Claude e usa apenas as janelas do Gemini padrão no 
 test('SSH: gera encaminhamento apenas em loopback e recusa valores que virariam opções ou comandos', () => {
   const values = { host: 'igor@exemplo.com', local: 4300, remote: 3002 };
   assert.equal(sshTunnelCommand(values), 'ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:4300:127.0.0.1:3002 -- igor@exemplo.com');
+  assert.equal(sshTunnelCommand({ ...values, local: 80 }), '');
+  assert.equal(sshTunnelCommand({ ...values, local: 1023 }), '');
   assert.equal(sshTunnelCommand({ ...values, host: '-oProxyCommand=calc' }), '');
   assert.equal(sshTunnelCommand({ ...values, host: 'exemplo.com;calc' }), '');
   assert.equal(sshTunnelCommand({ ...values, remote: '3002 -R' }), '');
+});
+
+test('Uso do Codex: invalidateCodexLimits relê imediatamente após atualização de sessão', async () => {
+  const prev = process.env.CODEX_HOME;
+  const home = await tempDir('codex-cache');
+  const store = new Store(':memory:');
+  try {
+    process.env.CODEX_HOME = home;
+    invalidateCodexLimits();
+    assert.equal(limitsView(store).find(p => p.id === 'codex')?.windows?.length, 0);
+    const sess = join(home, 'sessions');
+    await mkdir(sess, { recursive: true });
+    const resetSec = Math.floor(Date.now() / 1000) + 3600;
+    await writeFile(join(sess, 'rollout-1.jsonl'), JSON.stringify({
+      timestamp: new Date().toISOString(),
+      payload: { type: 'token_count', rate_limits: { plan_type: 'pro', primary: { window_minutes: 300, used_percent: 42, resets_at: resetSec } } },
+    }) + '\n');
+    invalidateCodexLimits();
+    const codex = limitsView(store).find(p => p.id === 'codex');
+    assert.equal(codex?.windows?.[0]?.usedPercent, 42);
+  } finally {
+    process.env.CODEX_HOME = prev;
+    invalidateCodexLimits();
+    store.close();
+    await rm(home, { recursive: true, force: true }).catch(() => {});
+  }
+});
+
+test('Projeto Financeiro: esconde o botão Sugerir equipe na Sala, no Canvas e no Contexto', () => {
+  const mkCtx = area => {
+    const project = { id: 'p1', name: area === 'Financeiro' ? 'Caixa' : 'App', area, path: 'C:/proj' };
+    return {
+      project: 'p1', maxStations: 6, projectContext: {}, prefs: {},
+      ui: { panelId: 'p1' },
+      state: { projects: [project], agents: [], teams: [], runs: [], plans: [], flows: [], links: [], batches: [], socialProposals: [], subtasks: [] },
+      roomAgents: () => [], supervisorAgent: () => null, rooms: () => [], currentMission: () => null,
+      viewMode: () => 'scene', roomMode: () => '@projeto', projectAgentIds: () => new Set(), projectTeamIds: () => new Set(),
+      usageTotals: () => ({ cost: 0, costCount: 0, input: 0, inCount: 0 }),
+      inRoom: () => true,
+    };
+  };
+  const fin = mkCtx('Financeiro'), dev = mkCtx('Programação');
+  assert.ok(!viewRoom(fin).includes('project-team-suggest'));
+  assert.ok(!canvasHtml(fin).includes('project-team-suggest'));
+  assert.ok(!panelContext(fin).includes('project-team-suggest'));
+  assert.ok(viewRoom(dev).includes('project-team-suggest'));
+  assert.ok(canvasHtml(dev).includes('project-team-suggest'));
+  assert.ok(panelContext(dev).includes('project-team-suggest'));
+});
+
+test('Seletor de modelo: recusa modelo de outra IA e lista opções em select sincronizado no Nico', () => {
+  assert.equal(modelMismatch('codex', 'sonnet'), true);
+  assert.equal(modelMismatch('codex', 'claude-sonnet-5-5'), true);
+  assert.equal(modelMismatch('codex', 'gpt-6.2-sol'), false);
+  assert.equal(modelMismatch('claude', 'gpt-6.2-sol'), true);
+  assert.equal(modelMismatch('claude', 'sonnet'), false);
+  assert.equal(modelMismatch('agy', 'sonnet'), true);
+  assert.equal(modelMismatch('agy', 'claude-sonnet-5-5-medium'), false);
+  assert.equal(modelMismatch('agy', 'codex-mini-latest'), true);
+  assert.equal(modelMismatch('agy', 'gpt-6.2-sol'), false);
+  assert.equal(modelMismatch('codex', 'gpt-5.1-codex'), false);
+  assert.equal(modelMismatch('claude', 'codex-mini-latest'), true);
+  assert.throws(() => checkModelForProvider('codex', 'sonnet'), /não pertence à IA/);
+  assert.equal(checkModelForProvider('codex', 'gpt-6.2-sol'), 'gpt-6.2-sol');
+  const html = aiPanel({
+    ui: {
+      aiOpen: true, aiProv: 'codex',
+      aiModels: { codex: { models: [{ id: 'gpt-6.2-sol', label: 'GPT-6.2-Sol' }, { id: 'gpt-6.2-astra', label: 'GPT-6.2-Astra' }], efforts: [{ id: 'medium', label: 'médio' }] } },
+    },
+    asst: { provider: 'claude', model: 'sonnet', models: { claude: 'sonnet', codex: '' }, connected: ['claude', 'codex'] },
+  });
+  assert.ok(html.includes('id="asst-ai-model-pick"'));
+  assert.ok(html.includes('GPT-6.2-Astra'));
+  assert.ok(html.includes('data-prov="codex"'));
+  assert.ok(!html.includes('value="sonnet"'));
+  const custom = aiPanel({
+    ui: { aiOpen: true, aiProv: 'codex', aiModels: { codex: { models: [{ id: 'gpt-6.2-sol' }], efforts: [] } } },
+    asst: { provider: 'codex', model: 'custom-model-id', connected: ['codex'] },
+  });
+  assert.ok(custom.includes('value="__custom__:custom-model-id" selected'));
+  assert.ok(custom.includes('Personalizado (custom-model-id)'));
 });

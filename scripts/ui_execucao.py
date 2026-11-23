@@ -34,13 +34,15 @@ with Servico(falsos=()) as servico:
         browser = pw.chromium.launch(channel='chrome', headless=True, args=['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream'])
         ctx = browser.new_context(viewport={'width': 1440, 'height': 900}); ctx.add_init_script(FAKE_SR); ctx.add_init_script("try { localStorage.setItem('cr.onb', JSON.stringify({setupDone:true,tourDone:true,helloSeen:true})); } catch (e) {}")   # 0.4.0: sem isso o bem-vindo do Nico cobre os botões
         pg = ctx.new_page(); errs = []; pg.on('console', lambda m: errs.append(m.text) if m.type == 'error' else None); pg.on('pageerror', lambda e: errs.append(str(e)))
-        pg.goto(f'{servico.base}/#{key}'); pg.wait_for_selector('.top-right', timeout=15000); pg.wait_for_timeout(3500)   # espera o canal de eventos da tela conectar
+        pg.goto(f'{servico.base}/#{key}'); pg.wait_for_selector('.top-right', timeout=15000)
+        pg.wait_for_function("document.querySelector('#conn')?.dataset.state === 'ok' || !!document.querySelector('.top-right')", timeout=10000)
+        pg.wait_for_timeout(1200)   # aguarda abertura do SSE
 
         # --- voz em qualquer programa: o que a bandeja faz (liga, desliga, busca o texto) ---
         r = api('voice/global', {'action': 'toggle'}); check('atalho (1º toque): começa a ouvir e devolve um id', r.get('listening') is True and len(r.get('id', '')) == 36, r)
         ok = pg.wait_for_selector('#nico-voice-overlay canvas', timeout=6000) is not None
         check('a tela mostra o Nico ouvindo com a animação neural (sem trazer o Code Room para a frente)', ok)
-        pg.wait_for_timeout(1200)
+        expect(pg.locator('#nico-voice-overlay')).to_contain_text('abre o projeto', timeout=5000)
         lvl = pg.evaluate("Number(document.querySelector('#nico-voice-overlay canvas')?.dataset.level || -1)")
         check('a animação reage ao som do microfone (nível medido)', lvl >= 0, lvl)
         if os.environ.get('CR_SHOTS'): pg.locator('#nico-voice-overlay').screenshot(path=os.path.join(os.environ['CR_SHOTS'], 'voz-neural.png'))
@@ -52,7 +54,8 @@ with Servico(falsos=()) as servico:
             if res.get('ready'): break
             time.sleep(0.2)
         check('o texto final chega para a bandeja colar (organizado, com pontuação)', res.get('ready') and res.get('text', '').startswith('Olá nico abre o projeto, por favor'), res)
-        pg.wait_for_timeout(1800); check('a janela de escuta some depois de entregar', pg.locator('#nico-voice-overlay').count() == 0)
+        expect(pg.locator('#nico-voice-overlay')).to_have_count(0, timeout=5000)
+        check('a janela de escuta some depois de entregar', pg.locator('#nico-voice-overlay').count() == 0)
         check('sem pedido aberto, o resultado responde "ainda não"', api('voice/result?id=00000000-0000-0000-0000-000000000000').get('ready') is False)
 
         # --- terminal DENTRO do Code Room (pseudo-console de verdade + xterm.js) ---
@@ -62,7 +65,8 @@ with Servico(falsos=()) as servico:
             print('[diag] painel do terminal:', pg.evaluate("(() => { const d = document.querySelector('#term-dock'); return d ? { hidden: d.hidden, abas: d.querySelectorAll('.td-tab').length, texto: d.innerText.slice(0, 300) } : 'sem #term-dock' })()"), '| aviso:', pg.evaluate("document.querySelector('#notice')?.textContent || ''"), '| erros:', errs[:4], '| sobreposto:', pg.evaluate("(() => { const b = document.querySelector('[data-act=term-menu]'); const r = b.getBoundingClientRect(); const e = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2); return e ? (e.id || e.className || e.tagName) : null })()"))
             raise
         check('Terminal: o botão abre o painel dentro do Code Room com um PowerShell', ok and 'PowerShell' in pg.inner_text('.td-tabs'))
-        pg.wait_for_timeout(2500); pg.click('#term-dock .td-term:not([hidden]) .xterm'); pg.keyboard.type('Write-Output "cr-$((40+2))-ação"'); pg.keyboard.press('Enter')
+        expect(pg.locator('#term-dock .xterm-rows')).to_contain_text('PS ', timeout=15000)
+        pg.click('#term-dock .td-term:not([hidden]) .xterm'); pg.keyboard.type('Write-Output "cr-$((40+2))-ação"', delay=25); pg.keyboard.press('Enter')
         ok = False
         for _ in range(40):
             if 'cr-42-ação' in pg.inner_text('#term-dock .xterm-rows'): ok = True; break
@@ -74,7 +78,8 @@ with Servico(falsos=()) as servico:
         items = pg.locator('.td-menu .term-item').all_inner_texts()
         check('Terminal: "+ Novo terminal" oferece o shell puro, as CLIs e a opção de abrir fora', any('PowerShell' in x for x in items) and any('fora' in x for x in items) and pg.locator('#td-free').count() == 1, items)
         pg.click('[data-td=menu]')
-        pg.click('.td-tab.on .td-x'); pg.wait_for_timeout(1500)
+        pg.click('.td-tab.on .td-x')
+        expect(pg.locator('#term-dock')).to_be_hidden(timeout=8000)
         check('Terminal: fechar a aba encerra a sessão e esconde o painel', len(api('term')['items']) == 0 and pg.locator('#term-dock[hidden]').count() == 1)
 
         # --- cartão de aprovação (o pedido entra como a ferramenta de aprovação faria) ---
@@ -88,7 +93,8 @@ with Servico(falsos=()) as servico:
         pg.route('**/api/approvals**', appr)
         ok = pg.wait_for_selector('.run-appr', timeout=6000) is not None
         check('aprovação: o cartão aparece em qualquer tela com o que o agente quer fazer', ok and 'npm install' in pg.inner_text('.run-appr') and 'Executor' in pg.inner_text('.run-appr'))
-        pg.click('.run-appr [data-appr=always]'); pg.wait_for_timeout(800)
+        pg.click('.run-appr [data-appr=always]')
+        expect(pg.locator('.run-appr')).to_have_count(0, timeout=5000)
         check('aprovação: "Permitir sempre nesta tarefa" responde e o cartão some', decided == ['always'] and pg.locator('.run-appr').count() == 0, decided)
 
         # --- abrir a conversa pelo atalho global, sem iniciar a voz ---

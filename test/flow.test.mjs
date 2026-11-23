@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { writeFileSync, mkdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, sep } from 'node:path';
 import { setup, addProject, addAgent, task, status, waitFor, tempDir } from './helpers.mjs';
 import { createTask } from '../server/tasks.mjs';
 import { buildPrompt, emptyContext, mayShare } from '../server/context.mjs';
@@ -110,7 +110,7 @@ test('skills: encontrada × reconhecida × duplicata × dependências; só a hab
   mk('.agents/skills/dep', '---\nname: code-room-teste-dep\ndescription: precisa de programa\nrequires: programa-que-nao-existe-xyz\n---\nCorpo.');
   const mine = (await scanSkills(P.path)).filter(s => s.path.startsWith(P.path));
   assert.equal(mine.length, 4);
-  const by = n => mine.filter(s => s.path.includes(n))[0];
+  const by = n => mine.filter(s => s.path.includes(sep + n + sep))[0];
   assert.equal(by('sem-cabecalho').recognized, false); assert.equal(by('ok').recognized, true);
   assert.equal(by('ok').duplicate, true); assert.equal(by('dup').duplicateGroup[0], by('ok').id);
   assert.equal(by('ok').preferred, true); assert.equal(by('dup').preferred, false, 'entre .agents e .claude do mesmo projeto, vale a .agents');

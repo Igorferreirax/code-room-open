@@ -2,7 +2,8 @@
 // 100% local: nunca faz conexões externas; só inspeciona 127.0.0.1 e arquivos dentro da pasta do projeto autorizado.
 import http from 'node:http';
 import net from 'node:net';
-import { readdir, readFile, realpath } from 'node:fs/promises';
+import { readdir, readFile, realpath, lstat } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
 import { extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 export const COMMON_DEV_PORTS = [3000, 3001, 3002, 3210, 4000, 4173, 4321, 5000, 5173, 5174, 5500, 8000, 8080, 8888];
@@ -76,6 +77,28 @@ export async function scanLocalPorts({ excludePort = 4780, ports = COMMON_DEV_PO
 
 const SKIP_DIRS = new Set(['node_modules', '.git', '.next', 'dist-ssr', '__pycache__', '.venv', 'venv', '.lixeira-coderoom', 'LIXEIRA']);
 
+// Só metadados dos tipos servidos pela prévia. O limite mantém a consulta leve em pastas grandes.
+export async function previewRevision(root, { maxEntries = 600, maxDepth = 6 } = {}) {
+  const hash = createHash('sha256');
+  let visited = 0;
+  async function walk(dir, depth) {
+    const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
+    entries.sort((a, b) => a.name.localeCompare(b.name));
+    for (const entry of entries) {
+      if (visited >= maxEntries) break;
+      if (entry.name.startsWith('.') || entry.isSymbolicLink() || SKIP_DIRS.has(entry.name)) continue;
+      visited++;
+      const file = join(dir, entry.name);
+      if (entry.isDirectory() && depth < maxDepth) await walk(file, depth + 1);
+      if (!entry.isFile() || !Object.hasOwn(LIVE_MIME, extname(entry.name).toLowerCase())) continue;
+      const st = await lstat(file, { bigint: true }).catch(() => null);
+      if (st?.isFile()) hash.update(JSON.stringify([relative(root, file), String(st.size), String(st.mtimeNs), String(st.ctimeNs)]));
+    }
+  }
+  if (root) await walk(root, 0);
+  return hash.digest('hex');
+}
+
 export async function scanProjectPages(projectPath, { maxFiles = 24, maxDepth = 3 } = {}) {
   const pages = [];
   async function walk(dir, depth) {
@@ -126,22 +149,37 @@ export function localPortFrameable(port, { timeout = 2500 } = {}) {
 }
 
 // Lê apenas o contrato de seleção do Studio, na porta local da guia aberta.
-async function studioJson(port, route) {
-  const response = await fetch(`http://127.0.0.1:${port}${route}`, {
-    redirect: 'error', signal: AbortSignal.timeout(1500), headers: { accept: 'application/json' },
+function studioJson(port, route, timeout = 5000) {
+  return new Promise(done => {
+    let settled = false;
+    const finish = v => { if (!settled) { settled = true; done(v); } };
+    const req = http.request({
+      host: '127.0.0.1', port: Number(port), path: route, method: 'GET',
+      agent: false, timeout, headers: { accept: 'application/json', connection: 'close' },
+    }, res => {
+      const status = res.statusCode || 0;
+      const ct = String(res.headers['content-type'] || '');
+      if (status < 200 || status >= 300 || !ct.includes('application/json')) {
+        res.resume();
+        return finish(null);
+      }
+      const chunks = [];
+      let bytes = 0;
+      res.on('data', chunk => {
+        bytes += chunk.length;
+        if (bytes > 128 * 1024) { res.destroy(); return finish(null); }
+        chunks.push(chunk);
+      });
+      res.on('end', () => {
+        try { finish(JSON.parse(Buffer.concat(chunks).toString('utf8'))); }
+        catch { finish(null); }
+      });
+      res.on('error', () => finish(null));
+    });
+    req.on('timeout', () => { req.destroy(); finish(null); });
+    req.on('error', () => finish(null));
+    req.end();
   });
-  if (!response.ok || !response.headers.get('content-type')?.includes('application/json')) {
-    await response.body?.cancel();
-    return null;
-  }
-  const chunks = [];
-  let bytes = 0;
-  for await (const chunk of response.body) {
-    bytes += chunk.length;
-    if (bytes > 128 * 1024) return null;
-    chunks.push(chunk);
-  }
-  return JSON.parse(Buffer.concat(chunks).toString('utf8'));
 }
 
 export async function studioSelection(port, studioId, root) {
@@ -149,12 +187,19 @@ export async function studioSelection(port, studioId, root) {
     const { projects } = await studioJson(port, '/api/projects') || {};
     if (!Array.isArray(projects)) return null;
     const normalized = path => process.platform === 'win32' ? resolve(path).toLowerCase() : resolve(path);
-    const expected = new Set([normalized(root), normalized(await realpath(root))]);
+    const rootNorm = normalized(root);
+    let expected = null;
+    const matchesRoot = async dir => {
+      const dirNorm = normalized(dir);
+      if (dirNorm === rootNorm) return true;
+      if (!expected) expected = new Set([rootNorm, normalized(await realpath(root).catch(() => root))]);
+      return expected.has(dirNorm) || expected.has(normalized(await realpath(dir).catch(() => dir)));
+    };
     const matching = [];
     for (const p of projects.slice(0, 50)) {
       if (typeof p?.id !== 'string' || !p.id || p.id.length > 150 || /^\.{1,2}$/.test(p.id)
         || (studioId && p.id !== studioId) || typeof p.dir !== 'string' || !isAbsolute(p.dir)) continue;
-      if (expected.has(normalized(p.dir))) matching.push(p.id);
+      if (await matchesRoot(p.dir)) matching.push(p.id);
     }
     if (matching.length !== 1) return null;
     studioId = matching[0];
@@ -233,6 +278,6 @@ export function proxyLocalPort(req, res, { port, subPath = '/', search = '', pro
     res.end(html);
   };
   up.on('timeout', () => { up.destroy(); failCard('Tempo esgotado ao aguardar resposta em 127.0.0.1:' + p + '.'); });
-  up.on('error', () => failCard('Nenhum servidor respondeu em 127.0.0.1:' + p + '. Inicie o servidor dev e recarregue.'));
+  up.on('error', () => failCard('Nenhum servidor respondeu em 127.0.0.1:' + p + '. Inicie o servidor com o comando indicado no README do projeto e confira a porta. Se for HTML estático, abra a página do projeto no Navegador.'));
   up.end();
 }

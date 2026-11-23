@@ -1,4 +1,5 @@
 .data/
+.codex/
 node_modules/
 *.log
 .env
