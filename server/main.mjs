@@ -84,6 +84,7 @@ import { cleanModel, cleanEffort, effortsFor, EFFORT_LABEL, matchModel } from '.
 import { setCustom, customSpecs, validateSpec, testSpec, catalogView, getSpec, MAX_CUSTOM, findProgram, launcher } from './providers.mjs';
 import { GOALS, PLAYBOOKS, getPolicy, savePolicy, quotaHeadroom, policyPromptLine, aletheCommandReport, startComparison, polishDictationWithAi } from './alethe-playbook.mjs';
 import { acquireInstanceLock } from './single-instance.mjs';
+import { findOtherInstances, otherInstanceNotice } from './other-instance.mjs';
 import { scanLocalPorts, scanProjectPages, liveContentType, proxyLocalPort, localPortFrameable } from './live-preview.mjs';
 import { revertTaskChanges, planRevert } from './task-checkpoint.mjs';
 import { localOnlyReason, mobileActionAllowed, deviceState, hostActionAllowed, deviceRouteAllowed } from './access-policy.mjs';
@@ -1287,6 +1288,15 @@ server.listen(port, '127.0.0.1', async () => {
   try { const lv = store.get('settings', 'lastVersion')?.v; if (lv !== VERSION) { store.put('settings', { id: 'lastVersion', v: VERSION }); if (process.platform === 'win32') execFile('ie4uinit.exe', ['-show'], { windowsHide: true, timeout: 15000 }, () => {}); } } catch {}
   console.log(`Code Room → http://127.0.0.1:${port}/ (abra pelo atalho; a chave fica só em access.key, nunca no log)`);
   try { await runner.start(); routines.start(); folderJobs.start(); moduleList().catch(() => {}); } catch (e) { console.error('Falha ao iniciar o executor:', e.message); }
+  // Outra cópia do Code Room aberta ao lado (ex.: a instalada junto com a de desenvolvimento): um aviso por porta.
+  { const w = setTimeout(async () => {
+    try {
+      for (const op of await findOtherInstances({ ownPorts: [port, previewPort] })) {
+        if (store.list('notices').some(n => n.kind === 'other_instance' && n.port === op && !n.seen)) continue;
+        store.put('notices', { id: randomUUID(), ...otherInstanceNotice(op), at: new Date().toISOString(), seen: false });
+      }
+    } catch {}
+  }, 5000); w.unref?.(); }
   try { await syncListeners(); for (const b of bound) console.log(`Acesso remoto (${b.kind}): http://${b.ip}:${port}/`); } catch (e) { console.error('Rede:', e.message); }
   const t = setInterval(() => syncListeners().catch(() => {}), 20000); t.unref?.(); // o Tailscale pode conectar depois do serviço
 });

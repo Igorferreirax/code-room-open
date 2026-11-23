@@ -15,6 +15,7 @@ do meio (0.**3**.0).
 ### Alterado
 - Início: o banner da sala voltou ao topo, acima da caixa do chat, e a saudação “O que vamos fazer hoje?” voltou.
 - Nico no Espaço Padrão encaixa ao lado sempre que a tela é larga e a página cabe (antes flutuava por cima do Início e cobria o botão de enviar).
+- Aviso “Outro Code Room aberto” quando outra cópia (ex.: a instalada ao lado da de desenvolvimento) responde nas portas 4780–4790: duas cópias disputam portas e confundem qual está em uso. Só olha 127.0.0.1.
 - Nico consulta status e roda comandos locais sem esperar a varredura de skills; o compositor não é recriado sem mudança estrutural; critérios com Fechar e Esc.
 
 ### Segurança

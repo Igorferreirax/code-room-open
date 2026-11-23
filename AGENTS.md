@@ -3,7 +3,7 @@
 Code Room: orquestrador local de agentes de IA para Windows. Node ESM **sem dependências**, `node:sqlite`, front em JavaScript puro, serviço em `127.0.0.1:4780`, acesso por `X-Code-Room-Key`. Responda e escreva textos de interface em **português do Brasil**.
 
 ## Comandos
-- Testes: `node --test test/*.test.mjs` (última suíte completa: 541). Auditoria de segurança: `node scripts/audit-security.mjs` (74). Sintaxe: `node scripts/check.mjs` (253).
+- Testes: `node --test test/*.test.mjs` (última suíte completa: 542). Auditoria de segurança: `node scripts/audit-security.mjs` (74). Sintaxe: `node scripts/check.mjs` (255).
 - Interface (Playwright do Python): `python scripts/ui_smoke.py` (154), `crawl_ui.py`, `ui_assistant.py`, `ui_onboarding.py`, `ui_mention.py`, `ui_providers.py`, `test_radio.py`, `ui_updates.py`, `ui_touch.py`, `ui_live.py`, `ui_canvas_live.py`, `ui_execucao.py`, `ui_nico_fluxo.py`, `ui_workspace.py`, `ui_mobile.py` (todos sobem o serviço por `scripts/_servico.py`, com porta livre). **Não edite arquivos enquanto eles rodam.**
 - Pacote Windows: `powershell -File installer\build.ps1`, depois `scripts\smoke-package.ps1`.
 - Reiniciar o serviço: `scripts\stop.ps1 -Seguro` (recusa se há tarefa rodando) e `scripts\start.ps1 -Silencioso`. Nunca reinicie com o usuário no meio de uma aprovação.
@@ -43,5 +43,5 @@ Code Room: orquestrador local de agentes de IA para Windows. Node ESM **sem depe
 - O checkout ativo está na branch `codex/035-public-release`, alinhado ao `main` público (`Igorferreirax/code-room-open`).
 - O `main` local aponta para um commit antigo. `origin` aponta ao repositório privado vazio; `legacy-public` busca o repositório público e está configurado sem push. Antes de qualquer publicação futura, conferir branch, remoto e canal de atualização (`DEFAULT_REPO` em `server/updates.mjs`). **Não mudar visibilidade ou remoto por inferência.**
 - A decisão atual do Igor é manter o projeto aberto e gratuito enquanto a autonomia e a confiabilidade são corrigidas. Uma eventual venda futura de pacotes não altera a licença MIT da 0.3.5.
-- Fonte de retomada: [HANDOFF-CLAUDE-ATUAL.md](docs/HANDOFF-CLAUDE-ATUAL.md) e a última seção de `C:\Users\Igor\Documents\Obsidian Vault\SOFTWARE\CODE-ROOM\contexto\retomada-v1-2026-11-07.md`. `docs/ROADMAP.md`, `docs/ROADMAP-FINAL.md`, `docs/BACKLOG.md` e o handoff datado de 11/11 contêm histórico e não são o estado de publicação atual.
+- Fonte de retomada: **[HANDOFF-PROXIMO-2026-11-23.md](docs/HANDOFF-PROXIMO-2026-11-23.md)** (o que entrou desde a 0.4.1 e o que falta), depois [HANDOFF-CLAUDE-ATUAL.md](docs/HANDOFF-CLAUDE-ATUAL.md) e a última seção de `C:\Users\Igor\Documents\Obsidian Vault\SOFTWARE\CODE-ROOM\contexto\retomada-v1-2026-11-07.md`. `docs/ROADMAP.md`, `docs/ROADMAP-FINAL.md`, `docs/BACKLOG.md` e o handoff datado de 11/11 contêm histórico e não são o estado de publicação atual.
 - Prioridade de produto: validar tarefas reais por CLI e o fluxo de aprovação/retomada em instalação independente; depois imagem com IAs autenticadas, instalação/atualização em outra máquina e celular real. Testes simulados e CI não provam esses cenários.
