@@ -25,26 +25,33 @@ export const TOOLS = [
 // Lixeira do Windows pelo próprio .NET (sem diálogo): o arquivo some da pasta mas pode ser restaurado.
 export function toRecycleBin(path, { run = spawnSync } = {}) {
   const ps = join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-  const q = String(path).replace(/'/g, "''"), dir = statSync(path).isDirectory();
-  const cmd = `Add-Type -AssemblyName Microsoft.VisualBasic; [Microsoft.VisualBasic.FileIO.FileSystem]::${dir ? 'DeleteDirectory' : 'DeleteFile'}('${q}', 'OnlyErrorDialogs', 'SendToRecycleBin')`;
-  const r = run(ps, ['-NoProfile', '-NonInteractive', '-Command', cmd], { windowsHide: true, timeout: 60000, encoding: 'utf8' });
+  const dir = statSync(path).isDirectory();
+  // O caminho vai por variável de ambiente (nunca interpolado em -Command, evitando injeção via aspas/Unicode).
+  const cmd = `Add-Type -AssemblyName Microsoft.VisualBasic; [Microsoft.VisualBasic.FileIO.FileSystem]::${dir ? 'DeleteDirectory' : 'DeleteFile'}($env:CR_TRASH_PATH, 'OnlyErrorDialogs', 'SendToRecycleBin')`;
+  const r = run(ps, ['-NoProfile', '-NonInteractive', '-Command', cmd], { windowsHide: true, timeout: 60000, encoding: 'utf8', env: { ...process.env, CR_TRASH_PATH: String(path) } });
   if (r.status !== 0 || existsSync(path)) throw new Error(`O Windows não mandou para a Lixeira: ${String(r.stderr || r.error?.message || 'erro desconhecido').trim().slice(0, 200)}`);
   return dir;
 }
 
 const norm = p => resolve(p).toLowerCase();
+const isSymlink = p => { try { return lstatSync(p).isSymbolicLink(); } catch { return false; } };
+const existsOrLink = p => { try { lstatSync(p); return true; } catch { return false; } };
+const touchesGit = p => resolve(p).split(/[\\/]+/).some(seg => seg.toLowerCase() === '.git');
 export function makeGuard(roots) {
-  const real = roots.filter(r => typeof r === 'string' && isAbsolute(r) && existsSync(r)).map(r => realpathSync(r));
+  const real = roots.filter(r => typeof r === 'string' && isAbsolute(r) && !/^(\\\\|\/\/)/.test(r) && existsSync(r)).map(r => realpathSync(r));
   if (!real.length) throw new Error('Nenhuma pasta autorizada.');
   const inside = p => { const n = norm(p); return real.some(r => n === norm(r) || n.startsWith(norm(r) + sep)); };
   const guard = (p, { mustExist = false } = {}) => {
     if (typeof p !== 'string' || !p.trim() || !isAbsolute(p.trim())) throw new Error('Use o caminho completo (ex.: C:\\Users\\voce\\Desktop\\Pasta).');
-    const full = resolve(p.trim());
+    const raw = p.trim();
+    if (/^(\\\\|\/\/)/.test(raw) || raw.slice(2).includes(':')) throw new Error('Caminho não permitido.');
+    const full = resolve(raw);
     if (!inside(full)) throw new Error(`Fora das pastas autorizadas nesta tarefa: ${full}`);
+    if (touchesGit(full)) throw new Error('Arquivos internos de .git não podem ser alterados por esta ferramenta.');
     // Confere o pedaço que já existe no disco pelo caminho real (um link não pode levar para fora).
     let probe = full; while (!existsSync(probe) && dirname(probe) !== probe) probe = dirname(probe);
     if (!inside(realpathSync(probe))) throw new Error('Esse caminho passa por um atalho que leva para fora das pastas autorizadas.');
-    if (existsSync(full) && lstatSync(full).isSymbolicLink()) throw new Error('Links simbólicos não são movidos.');
+    if (isSymlink(full)) throw new Error('Links simbólicos não são movidos.');
     if (mustExist && !existsSync(full)) throw new Error(`Não existe: ${full}`);
     return full;
   };
@@ -76,7 +83,7 @@ export function callTool(guard, name, args = {}, opts = {}) {
     const from = guard(args.de, { mustExist: true }), to = guard(args.para);
     if (norm(from) === norm(to)) throw new Error('Origem e destino são o mesmo caminho.');
     if (norm(to).startsWith(norm(from) + sep)) throw new Error('Não dá para mover uma pasta para dentro dela mesma.');
-    if (existsSync(to)) throw new Error(`Já existe algo em ${to}. Escolha outro nome; nada foi sobrescrito.`);
+    if (existsOrLink(to)) throw new Error(`Já existe algo em ${to}. Escolha outro nome; nada foi sobrescrito.`);
     const st = statSync(from), created = missingDirs(dirname(to));
     mkdirSync(dirname(to), { recursive: true });
     renameSync(from, to);

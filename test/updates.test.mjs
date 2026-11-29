@@ -98,9 +98,10 @@ test('instalar: só com pacote do Windows, só arquivo conferido e inalterado; r
   await u.download(); await waitForDownload(u, 'ready');
   const spawned = []; u.spawnImpl = (cmd, args, o) => { spawned.push({ cmd, args, o }); return { unref() {} }; };
   const st = u.install(); assert.equal(st.download.state, 'installing'); const s = spawned[0], wrapper = s.args[s.args.indexOf('-Command') + 1];
-  assert.equal(s.cmd, 'powershell.exe'); assert.match(wrapper, /Win32_Process/, 'criado pelo WMI, fora do grupo de processos do serviço');
-  assert.ok(wrapper.includes('-Zip') && wrapper.includes(join(dir, 'data', 'updates', ZIP)) && wrapper.includes('-Version 0.3.0') && wrapper.includes('-AppDir') && wrapper.includes('-Data'), wrapper);
-  const scriptArg = /-File "([^"]+)"/.exec(wrapper)[1]; assert.ok(!scriptArg.startsWith(u.appDir), 'o script roda de uma cópia fora da pasta que será trocada'); assert.ok(!s.o.detached && s.o.stdio === 'ignore');
+  assert.match(s.cmd, /powershell\.exe$/i); assert.match(wrapper, /Win32_Process/, 'criado pelo WMI, fora do grupo de processos do serviço');
+  const updCmd = s.o.env?.CR_UPD_CMD || '';
+  assert.ok(updCmd.includes('-Zip') && updCmd.includes(join(dir, 'data', 'updates', ZIP)) && updCmd.includes('-Version "0.3.0"') && updCmd.includes('-ExpectedSha256') && updCmd.includes('-AppDir') && updCmd.includes('-Data'), updCmd);
+  const scriptArg = /-File "([^"]+)"/.exec(updCmd)[1]; assert.ok(!scriptArg.startsWith(u.appDir), 'o script roda de uma cópia fora da pasta que será trocada'); assert.ok(!s.o.detached && s.o.stdio === 'ignore');
   const t = setup(); await t.u.check({ force: true }); await t.u.download(); await waitForDownload(t.u, 'ready'); t.u.spawnImpl = () => ({ unref() {} });
   writeFileSync(join(t.dir, 'data', 'updates', ZIP), 'adulterado'); assert.throws(() => t.u.install(), /mudou depois da conferência/);
   const src = setup({ appDir: join(tmpdir(), 'nao-existe-' + Date.now()) }); await src.u.check({ force: true }); assert.equal(src.u.status().canInstall, false); assert.throws(() => src.u.install(), /código-fonte/);

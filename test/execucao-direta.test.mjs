@@ -11,12 +11,15 @@ import { setup, addProject, addAgent, waitFor } from './helpers.mjs';
 
 test('aprovações: pedido, Permitir, Negar, "sempre nesta tarefa", fim da tarefa e prazo', () => {
   let t = 1000; const ap = new Approvals({ now: () => t }); ap.taskInfo = id => ({ agent: 'Theo', project: 'Loja' });
-  const a = ap.ask({ taskId: 'T1', tool: 'PowerShell', input: { command: 'Start-Process notepad' } });
+  const a = ap.ask({ taskId: 'T1', tool: 'PowerShell', input: { command: 'git status' } });
   assert.equal(a.status, 'pending'); const v = ap.pending()[0];
-  assert.equal(v.title, 'Rodar um comando'); assert.equal(v.detail, 'Start-Process notepad'); assert.equal(v.agent, 'Theo');
+  assert.equal(v.title, 'Rodar um comando'); assert.equal(v.detail, 'git status'); assert.equal(v.agent, 'Theo');
   ap.decide(a.id, { allow: true, always: true }); assert.equal(ap.get(a.id).status, 'allow');
-  assert.equal(ap.ask({ taskId: 'T1', tool: 'PowerShell', input: { command: 'start-process calc' } }).status, 'allow', 'mesmo programa na mesma tarefa: não pergunta de novo');
-  assert.equal(ap.ask({ taskId: 'T2', tool: 'PowerShell', input: { command: 'Start-Process notepad' } }).status, 'pending', 'outra tarefa pergunta');
+  assert.equal(ap.ask({ taskId: 'T1', tool: 'PowerShell', input: { command: 'GIT diff' } }).status, 'allow', 'mesmo programa na mesma tarefa: não pergunta de novo');
+  assert.equal(ap.ask({ taskId: 'T2', tool: 'PowerShell', input: { command: 'git status' } }).status, 'pending', 'outra tarefa pergunta');
+  const f = ap.ask({ taskId: 'T1', tool: 'PowerShell', input: { command: 'Start-Process notepad' } });
+  ap.decide(f.id, { allow: true, always: true });
+  assert.equal(ap.ask({ taskId: 'T1', tool: 'PowerShell', input: { command: 'start-process calc' } }).status, 'pending', 'comando proibido nunca vira "sempre nesta tarefa"');
   const b = ap.ask({ taskId: 'T1', tool: 'Bash', input: { command: 'rm -rf x' } }); ap.decide(b.id, { allow: false }); assert.deepEqual([ap.get(b.id).status, ap.get(b.id).message], ['deny', 'A pessoa negou.']);
   const c = ap.ask({ taskId: 'T3', tool: 'WebFetch', input: { url: 'https://x' } }); ap.endTask('T3'); assert.equal(ap.get(c.id).status, 'deny');
   ap.endTask('T1'); assert.equal(ap.ask({ taskId: 'T1', tool: 'PowerShell', input: { command: 'Start-Process x' } }).status, 'pending', '"sempre" some quando a tarefa acaba');

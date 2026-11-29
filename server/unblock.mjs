@@ -3,13 +3,21 @@
 // A pessoa decide com um clique; nada é liberado sozinho. Programas que dão controle total do computador não são oferecidos.
 
 // Interpretadores e comandos que apagam, mudam o sistema ou executam qualquer coisa: liberar um deles anularia a proteção.
-export const NEVER = new Set(['powershell', 'pwsh', 'cmd', 'bash', 'sh', 'zsh', 'wsl', 'wscript', 'cscript', 'mshta', 'rundll32', 'regsvr32', 'reg', 'regedit', 'format', 'diskpart', 'del', 'erase', 'rd', 'rmdir', 'rm', 'shutdown', 'taskkill', 'schtasks', 'sc', 'net', 'netsh', 'certutil', 'bitsadmin', 'icacls', 'takeown', 'runas', 'sudo', 'eval', 'invoke-expression', 'iex', 'start-process', 'sudo']);
+export const NEVER = new Set([
+  'powershell', 'pwsh', 'cmd', 'bash', 'sh', 'zsh', 'wsl', 'wscript', 'cscript', 'mshta', 'rundll32', 'regsvr32',
+  'reg', 'regedit', 'format', 'diskpart', 'del', 'erase', 'rd', 'rmdir', 'rm', 'ri', 'remove-item', 'shutdown',
+  'taskkill', 'schtasks', 'sc', 'net', 'netsh', 'certutil', 'bitsadmin', 'icacls', 'takeown', 'runas', 'sudo',
+  'eval', 'invoke-expression', 'iex', 'invoke-command', 'icm', 'invoke-webrequest', 'iwr', 'invoke-restmethod', 'irm',
+  'start-process', 'saps', 'start', 'add-type', 'new-object', 'wt', 'explorer', 'conhost', 'msiexec', 'forfiles',
+  'msbuild', 'csc', 'ssh',
+]);
 const SHELLS = new Set(['Bash', 'PowerShell']);
+export const normalizeProgramName = raw => String(raw ?? '').trim().replace(/\\/g, '/').split('/').pop().replace(/\.(exe|cmd|bat|ps1|com|vbs|msc)$/i, '').toLowerCase();
+export const isForbiddenCommand = raw => { const n = normalizeProgramName(raw); return !n || NEVER.has(n); };
 
 const firstProgram = cmd => {
   const m = String(cmd ?? '').trim().match(/^(?:&\s*)?(?:"([^"]+)"|'([^']+)'|(\S+))/); if (!m) return '';
-  let p = (m[1] || m[2] || m[3] || '').replace(/\\/g, '/').split('/').pop().replace(/\.(exe|cmd|bat|ps1)$/i, '').toLowerCase();
-  return p;
+  return normalizeProgramName(m[1] || m[2] || m[3] || '');
 };
 
 // denials: [{ tool_name, tool_input }] como vem no evento final do Claude.
@@ -39,8 +47,9 @@ export function applyUnblocks(store, { agentId, project, items }) {
   for (const it of Array.isArray(items) ? items.slice(0, 10) : []) {
     const kind = String(it?.kind), value = String(it?.value ?? '');
     if (kind === 'command') {
-      if (!/^[\w.-]{1,40}$/.test(value) || NEVER.has(value.toLowerCase())) throw new Error(`O programa “${value}” não pode ser liberado.`);
+      if (!/^[\w.-]{1,40}$/.test(value) || isForbiddenCommand(value)) throw new Error(`O programa “${value}” não pode ser liberado.`);
       if (agent.provider !== 'claude') throw new Error('A lista de programas só vale para o Claude Code.');
+      if (project?.area === 'Financeiro') throw new Error('Projeto financeiro: liberar programas de terminal não é permitido.');
       if (next.commands.length >= 10) throw new Error('Este agente já tem 10 programas liberados.');
       if (!next.commands.includes(value)) next.commands.push(value); done.push(`programa ${value}`);
     } else if (kind === 'mcp') {

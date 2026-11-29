@@ -1,7 +1,8 @@
 import { readdir, stat, mkdir, copyFile, rm, writeFile, realpath, readFile } from 'node:fs/promises';
 import { join, resolve, isAbsolute, basename, sep } from 'node:path';
+import { homedir } from 'node:os';
 
-// Pastas de referência: o agente trabalha só dentro da pasta do projeto, então uma pasta de FORA (ex.: o GerouPromo) entra como uma CÓPIA
+// Pastas de referência: o agente trabalha só dentro da pasta do projeto, então uma pasta de FORA (ex.: outro repositório) entra como uma CÓPIA
 // SOMENTE LEITURA em <projeto>/.referencias/<rótulo>/, refeita antes de cada tarefa. O original nunca é tocado nem recebe escrita.
 // Nada que pareça segredo ou dado pesado é copiado (.env, chaves, bancos de dados, node_modules, logs…) e há limites de tamanho.
 export const REF_DIR = '.referencias';
@@ -10,8 +11,20 @@ const SKIP_DIRS = new Set(['.git', 'node_modules', '.venv', 'venv', '__pycache__
 const SKIP_FILE = [/^\.env(\..*)?$/i, /\.(pem|key|p12|pfx|jks|keystore|crt|cer|token)$/i, /^id_(rsa|dsa|ecdsa|ed25519)/i, /\.(sqlite|sqlite3|db|db-wal|db-shm|mdb|bak)$/i, /\.log$/i, /^(secrets?|credentials?)([._-]|$)/i, /^\.(npmrc|netrc|pypirc|git-credentials)$/i, /\.(zip|7z|rar|gz|tgz|exe|dll|iso|mp4|mov|avi|mkv|mp3|wav)$/i];
 const slug = s => String(s ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^\w.-]+/g, '-').replace(/^[-.]+|[-.]+$/g, '').slice(0, 40);
 
-// Pastas que nunca viram referência (sistema, programas, chaves e a raiz do disco).
-export const forbiddenRef = p => { const l = resolve(p).toLowerCase().replace(/\//g, '\\'); return /^[a-z]:\\?$/.test(l) || /^[a-z]:\\(windows|program files|program files \(x86\)|programdata)(\\|$)/.test(l) || /\\(\.ssh|\.gnupg)(\\|$)/.test(l) || /\\appdata\\(roaming|local\\(programs|packages|microsoft))(\\|$)/.test(l); };
+// Pastas que nunca viram referência/pasta liberada (sistema, programas, chaves, dados do Code Room, UNC e a raiz do disco/usuário).
+const normWin = p => resolve(p).toLowerCase().replace(/\//g, '\\').replace(/\\+$/, '');
+export const forbiddenRef = (p, { dataDir = process.env.CODE_ROOM_DATA || '' } = {}) => {
+  const raw = String(p ?? '').trim();
+  if (!raw || /^(\\\\|\/\/)/.test(raw)) return true;
+  const l = resolve(raw).toLowerCase().replace(/\//g, '\\'), lTrim = l.replace(/\\+$/, '');
+  const home = normWin(homedir());
+  if (lTrim === home) return true;
+  if (dataDir) { const d = normWin(dataDir); if (lTrim === d || lTrim.startsWith(d + '\\')) return true; }
+  return /^[a-z]:\\?$/.test(l)
+    || /^[a-z]:\\(windows|program files|program files \(x86\)|programdata)(\\|$)/.test(l)
+    || /\\(\.ssh|\.gnupg|\.aws|\.azure|\.kube|\.docker|\.codex|\.claude|\.gemini)(\\|$)/.test(l)
+    || /\\appdata\\(roaming|local\\(programs|packages|microsoft|coderoom))(\\|$)/.test(l);
+};
 const inside = (a, b) => (resolve(a).toLowerCase() + sep).startsWith(resolve(b).toLowerCase() + sep);
 
 // Valida a lista: caminhos completos e existentes, fora de pastas do sistema, sem conter o projeto nem estar dentro dele, rótulos únicos.

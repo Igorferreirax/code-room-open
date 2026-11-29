@@ -1,15 +1,18 @@
 // Ponto de restauração automático antes de tarefas que escrevem em projetos com Git ("Reverter alterações desta tarefa").
 // Usa um GIT_INDEX_FILE temporário para gravar um objeto tree no Git sem alterar o index real, commits nem stash da pessoa.
 import { execFile } from 'node:child_process';
-import { copyFile, mkdtemp, rename, rm, stat, mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
+import { copyFile, lstat, mkdtemp, realpath, rename, rm, stat, mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, normalize, resolve, sep } from 'node:path';
 
+const NULL_DEV = process.platform === 'win32' ? 'NUL' : '/dev/null';
+const SAFE_GIT = ['-c', 'core.fsmonitor=false', '-c', `core.hooksPath=${NULL_DEV}`, '-c', 'safe.bareRepository=explicit'];
+
 function runGit(cwd, args, extraEnv = {}) {
   return new Promise(res => {
-    execFile('git', args, { cwd, windowsHide: true, timeout: 12000, env: { ...process.env, ...extraEnv } }, (err, stdout, stderr) => {
+    execFile('git', [...SAFE_GIT, ...args], { cwd, windowsHide: true, timeout: 12000, env: { ...process.env, ...extraEnv } }, (err, stdout, stderr) => {
       res({ ok: !err, out: String(stdout || '').trim(), err: String(stderr || err?.message || '').trim() });
     });
   });
@@ -44,6 +47,23 @@ function safeRel(projectPath, rel) {
   return { rel: norm, full };
 }
 
+// Garante que nenhum segmento existente do caminho (nem o arquivo alvo) é symlink/junction saindo do projeto.
+async function hasSymlinkOrEscape(projectPath, rel) {
+  let rootReal; try { rootReal = await realpath(projectPath); } catch { return true; }
+  const rootLow = rootReal.toLowerCase();
+  let cur = rootReal;
+  for (const seg of rel.split('/').filter(Boolean)) {
+    cur = join(cur, seg);
+    let st; try { st = await lstat(cur); } catch { break; }
+    if (st.isSymbolicLink()) return true;
+    try {
+      const r = (await realpath(cur)).toLowerCase();
+      if (r !== rootLow && !r.startsWith(rootLow + sep.toLowerCase())) return true;
+    } catch { return true; }
+  }
+  return false;
+}
+
 // Projeto SEM Git e agente em modo irrestrito: cópia dos arquivos antes da tarefa (sem node_modules, .git e afins), para
 // "Reverter alterações" funcionar mesmo assim. Projeto grande demais fica sem cópia (e a tarefa avisa).
 const SKIP_DIRS = new Set(['node_modules', '.git', '.lixeira-coderoom', '.venv', 'venv', '__pycache__', '.next', '.cache', 'dist', 'build', '.turbo']);
@@ -69,7 +89,7 @@ export async function captureFileBackup(projectPath, backupDir, { maxBytes = 300
 // Conteúdo anterior de um arquivo, em bytes, sem tocar no índice do Git nem na pasta (cat-file só lê o objeto gravado).
 function gitBlob(cwd, tree, rel) {
   return new Promise(res => {
-    execFile('git', ['cat-file', 'blob', `${tree}:${rel}`], { cwd, windowsHide: true, timeout: 20000, encoding: 'buffer', maxBuffer: 512 * 1024 * 1024 }, (err, stdout) => res(err ? null : stdout));
+    execFile('git', [...SAFE_GIT, 'cat-file', 'blob', `${tree}:${rel}`], { cwd, windowsHide: true, timeout: 20000, encoding: 'buffer', maxBuffer: 512 * 1024 * 1024 }, (err, stdout) => res(err ? null : stdout));
   });
 }
 
@@ -104,6 +124,7 @@ export async function planRevert(projectPath, checkpoint, deliverables) {
     const item = { path: f.path, change: f.change, action: 'keep', reason: '' };
     items.push(item);
     if (!target) { item.reason = 'caminho inválido'; continue; }
+    if (await hasSymlinkOrEscape(projectPath, target.rel)) { item.reason = 'link simbólico ou caminho fora do projeto'; continue; }
     if (String(f.path).endsWith('/')) { item.reason = 'pasta (só arquivos são revertidos)'; continue; }
     if (staged.has(target.rel)) item.staged = true;
     const exists = existsSync(target.full);
@@ -145,6 +166,7 @@ export async function revertTaskChanges(projectPath, checkpoint, deliverables, {
     if (item.action === 'none') continue;
     const target = safeRel(projectPath, item.path), f = byPath.get(item.path);
     try {
+      if (!target || await hasSymlinkOrEscape(projectPath, target.rel)) { skipped.push(`${item.path} (link simbólico ou caminho inválido)`); continue; }
       if (item.action === 'recreate' ? existsSync(target.full) : (await hashOf(target.full)) !== String(f.sha256).toLowerCase()) { skipped.push(`${item.path} (mudou depois da prévia)`); continue; }
       if (item.action === 'trash') {
         const dst = join(trashBase, target.rel);

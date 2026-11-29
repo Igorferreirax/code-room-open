@@ -4,6 +4,7 @@
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join, delimiter, isAbsolute, extname, dirname, basename } from 'node:path';
 import { spawn } from 'node:child_process';
+import { isForbiddenCommand } from './unblock.mjs';
 
 export const CUSTOM_PREFIX = 'x-', MAX_CUSTOM = 10, MAX_ARG_PROMPT = 24000;
 export const isCustom = id => typeof id === 'string' && id.startsWith(CUSTOM_PREFIX);
@@ -48,7 +49,8 @@ const slug = s => String(s).normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase
 export function validateSpec(b, existing = []) {
   const name = String(b?.name ?? '').trim(); if (!name || name.length > 60) throw new Error('Dê um nome de até 60 caracteres.');
   const exe = String(b?.exe ?? '').trim();
-  if (!(/^[\w.-]{1,60}$/.test(exe) || (isAbsolute(exe) && exe.length < 500 && !/[\0"<>|*?]/.test(exe)))) throw new Error('Programa: informe o nome do comando (ex.: gemini) ou o caminho completo do .exe.');
+  if (/^(\\\\|\/\/)/.test(exe) || !(/^[\w.-]{1,60}$/.test(exe) || (isAbsolute(exe) && exe.length < 500 && !/[\0"<>|*?]/.test(exe)))) throw new Error('Programa: informe o nome do comando (ex.: gemini) ou o caminho completo do .exe.');
+  if (isForbiddenCommand(exe)) throw new Error(`O programa “${basename(exe)}” não pode ser cadastrado como IA própria.`);
   const promptVia = b?.promptVia === 'stdin' ? 'stdin' : 'arg';
   const args = Array.isArray(b?.args) ? b.args.map(a => String(a)) : []; if (args.length > 16 || args.some(a => !a.length || a.length > 200 || a.includes('\0') || /[\r\n]/.test(a))) throw new Error('Argumentos: até 16, cada um com até 200 caracteres e sem quebra de linha.');
   const uses = args.filter(a => a.includes('{prompt}')).length;

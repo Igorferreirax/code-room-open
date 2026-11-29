@@ -12,7 +12,7 @@ const PORT_HINT = {
   3000: 'App / Next / Remotion',
   3002: 'HyperFrames Studio',
   3001: 'Dev Server secundário',
-  3210: 'Vincere Studio',
+  3210: 'Servidor local',
   4000: 'Servidor local',
   4173: 'Vite Preview',
   4321: 'Astro',
@@ -234,17 +234,36 @@ export function proxyLocalPort(req, res, { port, subPath = '/', search = '', pro
   if (req.headers.range) fwdHeaders.range = req.headers.range;
 
   const up = http.request({ host: '127.0.0.1', port: p, path: targetPath, method: req.method, headers: fwdHeaders, timeout: 8000 }, upRes => {
+    const STRIP = new Set([
+      'x-frame-options', 'content-security-policy', 'content-security-policy-report-only', 'content-encoding',
+      'transfer-encoding', 'content-length', 'set-cookie', 'clear-site-data', 'referrer-policy',
+      'x-content-type-options', 'strict-transport-security', 'access-control-allow-origin',
+      'access-control-allow-credentials', 'access-control-allow-headers', 'access-control-allow-methods',
+      'www-authenticate', 'proxy-authenticate',
+    ]);
     const headers = {};
     for (const [k, v] of Object.entries(upRes.headers)) {
       const lk = k.toLowerCase();
-      if (['x-frame-options', 'content-security-policy', 'content-security-policy-report-only', 'content-encoding', 'transfer-encoding', 'content-length'].includes(lk)) continue;
-      if (lk === 'location' && typeof v === 'string' && v.startsWith('/')) {
-        headers.location = `${proxyPrefix}${v}`;
-      } else if (v !== undefined) {
+      if (STRIP.has(lk) || v === undefined) continue;
+      if (lk === 'location') {
+        const loc = String(Array.isArray(v) ? v[0] : v).trim();
+        if (/^\/(?!\/)/.test(loc)) {
+          headers.location = `${proxyPrefix}${loc}`;
+        } else {
+          try {
+            const u = new URL(loc);
+            if (u.protocol === 'http:' && (u.hostname === '127.0.0.1' || u.hostname === 'localhost') && Number(u.port || 80) === p) {
+              headers.location = `${proxyPrefix}${u.pathname}${u.search}${u.hash}`;
+            }
+          } catch {}
+        }
+      } else {
         headers[k] = v;
       }
     }
     headers['Cache-Control'] = 'no-store';
+    headers['Referrer-Policy'] = 'no-referrer';
+    headers['X-Content-Type-Options'] = 'nosniff';
     headers['Content-Security-Policy'] = csp || "frame-ancestors 'self'";
     const ct = String(upRes.headers['content-type'] || '').toLowerCase();
     if (ct.includes('text/html') && req.method === 'GET') {

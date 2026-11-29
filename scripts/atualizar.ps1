@@ -4,14 +4,15 @@
 # chave) ficam fora da pasta do programa e nunca são tocados. Log: <dados>\update.log
 param(
   [Parameter(Mandatory)][string]$Zip, [Parameter(Mandatory)][string]$AppDir, [Parameter(Mandatory)][string]$Data,
-  [Parameter(Mandatory)][string]$Version, [int]$Port = 4780
+  [Parameter(Mandatory)][string]$Version, [int]$Port = 4780, [string]$ExpectedSha256 = '', [switch]$CleanupSelf
 )
 $ErrorActionPreference = 'Stop'
+$psExe = Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe'
 $log = Join-Path $Data 'update.log'
 function Log($m) { try { Add-Content -LiteralPath $log -Value ('{0:s} {1}' -f (Get-Date), $m) } catch {} }
 function Port-Open { try { $c = New-Object Net.Sockets.TcpClient; $r = $c.BeginConnect('127.0.0.1', $Port, $null, $null); $ok = $r.AsyncWaitHandle.WaitOne(400) -and $c.Connected; $c.Close(); $ok } catch { $false } }
-function Stop-Service-In($dir, $flag = '-Seguro') { $env:CODE_ROOM_NO_PAUSE = '1'; $env:CODE_ROOM_DATA = $Data; $env:CODE_ROOM_PORT = [string]$Port; Start-Process powershell.exe -ArgumentList ('-NoProfile -ExecutionPolicy Bypass -File "' + (Join-Path $dir 'scripts\stop.ps1') + '" ' + $flag) -Wait -WindowStyle Hidden -ErrorAction SilentlyContinue; for ($i = 0; $i -lt 40 -and (Port-Open); $i++) { Start-Sleep -Milliseconds 500 } }
-function Start-Service-In($dir) { $env:CODE_ROOM_NO_BROWSER = '1'; $env:CODE_ROOM_NO_PROMPT = '1'; $env:CODE_ROOM_DATA = $Data; $env:CODE_ROOM_PORT = [string]$Port; Start-Process powershell.exe -ArgumentList ('-NoProfile -ExecutionPolicy Bypass -File "' + (Join-Path $dir 'scripts\start.ps1') + '"') -WindowStyle Hidden -RedirectStandardOutput (Join-Path $Data 'update-start.log') -RedirectStandardError (Join-Path $Data 'update-start-erro.log') }
+function Stop-Service-In($dir, $flag = '-Seguro') { $env:CODE_ROOM_NO_PAUSE = '1'; $env:CODE_ROOM_DATA = $Data; $env:CODE_ROOM_PORT = [string]$Port; Start-Process $psExe -ArgumentList ('-NoProfile -ExecutionPolicy Bypass -File "' + (Join-Path $dir 'scripts\stop.ps1') + '" ' + $flag) -Wait -WindowStyle Hidden -ErrorAction SilentlyContinue; for ($i = 0; $i -lt 40 -and (Port-Open); $i++) { Start-Sleep -Milliseconds 500 } }
+function Start-Service-In($dir) { $env:CODE_ROOM_NO_BROWSER = '1'; $env:CODE_ROOM_NO_PROMPT = '1'; $env:CODE_ROOM_DATA = $Data; $env:CODE_ROOM_PORT = [string]$Port; Start-Process $psExe -ArgumentList ('-NoProfile -ExecutionPolicy Bypass -File "' + (Join-Path $dir 'scripts\start.ps1') + '"') -WindowStyle Hidden -RedirectStandardOutput (Join-Path $Data 'update-start.log') -RedirectStandardError (Join-Path $Data 'update-start-erro.log') }
 function Wait-Version($want, $seconds) {
   $key = (Get-Content -LiteralPath (Join-Path $Data 'access.key') -Raw).Trim(); $deadline = (Get-Date).AddSeconds($seconds)
   while ((Get-Date) -lt $deadline) {
@@ -22,10 +23,22 @@ function Wait-Version($want, $seconds) {
   $false
 }
 
-$backup = $AppDir.TrimEnd('\') + '.anterior'; $work = Join-Path $env:TEMP ('cr-update-' + [guid]::NewGuid().ToString('N').Substring(0, 8)); $swapped = $false
+$backup = $AppDir.TrimEnd('\') + '.anterior'; $work = Join-Path $env:TEMP ('cr-update-' + [guid]::NewGuid().ToString('N')); $swapped = $false
 try {
   Log "inicio: versao $Version a partir de $Zip"
-  # 1) valida o pacote novo ANTES de mexer em qualquer coisa
+  # 1) valida o SHA-256 (se informado) e as entradas do ZIP antes de extrair (evita TOCTOU e Zip Slip)
+  if ($ExpectedSha256) {
+    $actualHash = (Get-FileHash -LiteralPath $Zip -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($actualHash -ne $ExpectedSha256.ToLowerInvariant()) { throw 'SHA-256 do pacote nao confere no momento da instalacao.' }
+  }
+  Add-Type -AssemblyName System.IO.Compression.FileSystem
+  $za = [System.IO.Compression.ZipFile]::OpenRead($Zip)
+  try {
+    foreach ($entry in $za.Entries) {
+      $fn = $entry.FullName -replace '\\', '/'
+      if ($fn.StartsWith('/') -or $fn.Contains(':') -or (($fn -split '/') -contains '..')) { throw "Entrada invalida no pacote ZIP: $fn" }
+    }
+  } finally { $za.Dispose() }
   Expand-Archive -LiteralPath $Zip -DestinationPath $work -Force
   $new = Join-Path $work 'CodeRoom'
   foreach ($f in 'server\main.mjs', 'runtime\node.exe', 'scripts\start.ps1', 'scripts\stop.ps1', 'package.json') { if (-not (Test-Path -LiteralPath (Join-Path $new $f))) { throw "Pacote invalido: falta $f" } }
@@ -58,4 +71,9 @@ try {
     }
     if (-not (Port-Open)) { Start-Service-In $AppDir }
   } catch { Log ('ERRO no retorno: ' + $_.Exception.Message) }
-} finally { Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue }
+} finally {
+  Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
+  if ($CleanupSelf -and $PSCommandPath -and $PSCommandPath.StartsWith([IO.Path]::GetTempPath(), [StringComparison]::OrdinalIgnoreCase)) {
+    Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue
+  }
+}

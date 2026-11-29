@@ -1,9 +1,10 @@
-import { readFile, readdir, stat, mkdir, copyFile, rename, rm } from 'node:fs/promises';
+import { readFile, readdir, realpath, stat, mkdir, copyFile, rename, rm } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { spawn, execFile } from 'node:child_process';
 import { join, resolve, sep } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { createTask } from './tasks.mjs';
+import { findProgram, launcher } from './providers.mjs';
 
 // Modo de lote: vários episódios/vídeos seguem uma esteira, com DOIS pontos de decisão do dono:
 //   1) aprovação única dos créditos do lote (voz + Flow), com os números calculados dos arquivos reais;
@@ -18,9 +19,12 @@ const num = (v, max = 1e6) => { if (v === '' || v == null) return null; const n 
 
 // Lê os arquivos reais do episódio e conta o que vai gastar. O que não dá para saber fica null ("indisponível"), nunca zero.
 export async function inspectEpisode(root, folder) {
-  const dir = resolve(root, folder);
-  if (dir !== resolve(root) && !dir.startsWith(resolve(root) + sep)) throw new Error('Pasta fora do projeto.');
-  const read = async n => { try { return await readFile(join(dir, n), 'utf8'); } catch { return null; } };
+  const realRoot = await realpath(root).catch(() => resolve(root));
+  const dir = resolve(realRoot, folder);
+  if (dir !== realRoot && !dir.startsWith(realRoot + sep)) throw new Error('Pasta fora do projeto.');
+  const realDir = await realpath(dir).catch(() => dir);
+  if (realDir !== realRoot && !realDir.startsWith(realRoot + sep)) throw new Error('Pasta fora do projeto.');
+  const read = async n => { try { return await readFile(join(realDir, n), 'utf8'); } catch { return null; } };
   const falas = await read('falas.txt'), prompts = await read('PROMPTS-FLOW.md'), brief = await read('BRIEF.md');
   const lines = falas ? falas.split(/\r?\n/).map(s => s.trim()).filter(Boolean) : [];
   const chars = lines.join(' ').length;
@@ -63,8 +67,16 @@ export const channelOf = batch => slugU(batch.channel || String(batch.name || ''
 const epName = ep => (String(ep.folder).split(/[\\/]/).pop().replace(/[^\w.-]+/g, '_') || 'episodio');
 const dirs = (project, batch, ep) => { const c = channelOf(batch), n = epName(ep); return { waiting: join(project.path, 'AGUARDANDO_APROVACAO', c, n), post: join(project.path, `POSTAR_${c}`, n), trash: join(project.path, 'LIXEIRA', c, `${n}-${new Date().toISOString().replace(/[:.]/g, '-')}`) }; };
 async function copyInto(project, dest, rels) {
-  const done = []; await mkdir(dest, { recursive: true });
-  for (const rel of rels.filter(Boolean)) { const from = resolve(project.path, rel); if (!from.startsWith(resolve(project.path) + sep) || !existsSync(from)) continue; await copyFile(from, join(dest, from.split(/[\\/]/).pop())); done.push(from.split(/[\\/]/).pop()); }
+  const done = [], realRoot = await realpath(project.path).catch(() => resolve(project.path));
+  await mkdir(dest, { recursive: true });
+  for (const rel of rels.filter(Boolean)) {
+    const from = resolve(realRoot, rel);
+    if (!from.startsWith(realRoot + sep) || !existsSync(from)) continue;
+    const realFrom = await realpath(from).catch(() => null);
+    if (!realFrom || !realFrom.startsWith(realRoot + sep)) continue;
+    await copyFile(realFrom, join(dest, realFrom.split(/[\\/]/).pop()));
+    done.push(realFrom.split(/[\\/]/).pop());
+  }
   return done;
 }
 async function moveInto(dest, froms) {
@@ -72,12 +84,15 @@ async function moveInto(dest, froms) {
   for (const from of froms.filter(f => f && existsSync(f))) { const to = join(dest, from.split(/[\\/]/).pop()); try { await rename(from, to); } catch { await copyFile(from, to).catch(() => {}); await rm(from, { recursive: true, force: true }).catch(() => {}); } }
 }
 
-export function killTree(child) { if (!child?.pid) return; if (process.platform === 'win32') execFile('taskkill', ['/PID', String(child.pid), '/T', '/F'], () => {}); else { try { child.kill('SIGKILL'); } catch {} } }
-// Roda um programa FORA do sandbox dos agentes (o próprio Code Room), com limite de tempo e as últimas linhas de saída. Argumentos são sempre fixos (nada vindo de texto livre).
+const TASKKILL_EXE = join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe');
+export function killTree(child) { if (!child?.pid) return; if (process.platform === 'win32') execFile(TASKKILL_EXE, ['/PID', String(child.pid), '/T', '/F'], () => {}); else { try { child.kill('SIGKILL'); } catch {} } }
+// Roda um programa FORA do sandbox dos agentes (o próprio Code Room), sem shell (shell: false), com limite de tempo.
 function execDefault(cmd, args, { cwd, onLine = () => {}, timeoutMs = 3600e3, register = () => {} }) {
   return new Promise(done => {
-    const q = a => /[\s"]/.test(a) ? `"${a.replace(/"/g, '')}"` : a;
-    const child = process.platform === 'win32' ? spawn([cmd, ...args].map(q).join(' '), { cwd, shell: true, windowsHide: true }) : spawn(cmd, args, { cwd, windowsHide: true });
+    const found = findProgram(cmd), resolved = found ? launcher(found) : null;
+    const file = resolved ? resolved.file : cmd;
+    const finalArgs = resolved ? [...resolved.pre, ...args] : args;
+    const child = spawn(file, finalArgs, { cwd, shell: false, windowsHide: true });
     register(child); const tail = []; let killed = false;
     const feed = d => { for (const l of String(d).split(/\r?\n|\r/)) { const s = l.trim(); if (s) { tail.push(s); if (tail.length > 30) tail.shift(); onLine(s); } } };
     child.stdout.on('data', feed); child.stderr.on('data', feed);

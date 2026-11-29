@@ -16,8 +16,8 @@ export const CLIS = {
   agy: { label: 'Gemini (Antigravity)', args: [], free: ['--dangerously-skip-permissions'] },
 };
 
-// Aspas simples do PowerShell: dobrar ' é o único escape necessário.
-const psq = s => `'${String(s).replace(/'/g, "''")}'`;
+// Aspas simples do PowerShell: dobrar ' e aspas curvas Unicode (que o PowerShell 5.1 trata como ').
+const psq = s => `'${String(s).replace(/['\u2018\u2019\u201a\u201b]/g, m => m + m)}'`;
 
 // Monta o que será aberto (sem abrir). catalog: [{ id, path }] das CLIs encontradas neste computador.
 // O wt.exe do Windows é um atalho de aplicativo (link especial): existsSync diz que não existe, lstat enxerga.
@@ -39,7 +39,9 @@ export function terminalPlan({ dir, cli = 'shell', unrestricted = false, area = 
   const inner = exe ? ['-NoExit', '-NoLogo', '-Command', `& ${psq(exe)}${flags.length ? ' ' + flags.join(' ') : ''}`] : ['-NoExit', '-NoLogo'];
   const name = title || `Code Room · ${spec.label}${unrestricted && cli !== 'shell' ? ' (irrestrito)' : ''}`;
   const wt = env.LOCALAPPDATA ? join(env.LOCALAPPDATA, 'Microsoft', 'WindowsApps', 'wt.exe') : '';
-  if (wt && hasWt(wt)) return { file: wt, args: ['-w', 'new', 'new-tab', '-d', cwd, '--title', name.replace(/;/g, ','), ps, ...inner], cwd, label: spec.label, via: 'Windows Terminal', unrestricted: !!(unrestricted && cli !== 'shell'), ps, inner, cli };
+  // O wt.exe usa ";" como separador de subcomandos em toda a linha: se cwd ou inner tiver ";", cai para o conhost.
+  const wtUnsafe = cwd.includes(';') || inner.some(a => a.includes(';'));
+  if (wt && hasWt(wt) && !wtUnsafe) return { file: wt, args: ['-w', 'new', 'new-tab', '-d', cwd, '--title', name.replace(/;/g, ','), ps, ...inner], cwd, label: spec.label, via: 'Windows Terminal', unrestricted: !!(unrestricted && cli !== 'shell'), ps, inner, cli };
   // Sem Windows Terminal: o conhost abre uma janela de console própria (o PowerShell direto, sem console, fecharia na hora).
   return { file: join(sysRoot, 'System32', 'conhost.exe'), args: [ps, ...inner], cwd, label: spec.label, via: 'PowerShell', unrestricted: !!(unrestricted && cli !== 'shell'), ps, inner, cli };
 }

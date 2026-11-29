@@ -67,17 +67,24 @@ export function dependencyState(store, task) {
   return { status: 'waiting_dependency' };
 }
 
+export function assertFinancePolicy(project, agent) {
+  if (project?.area !== 'Financeiro' || !agent) return;
+  if (agent.browser && agent.browser !== 'off') throw new Error('Projeto financeiro: agentes com navegador não são permitidos (uma página poderia mandar ordens ao agente e levar os dados).');
+  if (agent.web) throw new Error('Projeto financeiro: agentes com pesquisa na web não são permitidos.');
+  if ((agent.mcpTools || []).length) throw new Error('Projeto financeiro: agentes com ferramentas MCP externas não são permitidos.');
+  if (agent.provider === 'agy') throw new Error('Projeto financeiro: o Antigravity pesquisa na web por conta própria e isso não pode ser desligado. Use um agente do Codex ou do Claude Code neste projeto.');
+  if (agent.provider === 'hermes') throw new Error('Projeto financeiro: dados financeiros não são enviados a um provedor remoto (Hermes).');
+  if (String(agent.provider || '').startsWith('x-')) throw new Error('Projeto financeiro: provedores externos customizados não são permitidos. Use Codex ou Claude Code.');
+  if (agent.unrestricted) throw new Error('Projeto financeiro: modo irrestrito não é permitido.');
+}
+
 export function createTask(store, input) {
   const requestId = str(input.requestId, 100, 'requestId');
   const previous = store.list('tasks').find(t => t.requestId === requestId);
   if (previous) return { task: previous, duplicate: true };
   const project = store.get('projects', input.projectId), agent = store.get('agents', input.agentId);
   if (!project || !agent) throw new Error('Escolha projeto e agente.');
-  if (agent.browser && agent.browser !== 'off' && project.area === 'Financeiro') throw new Error('Projeto financeiro: agentes com navegador não são permitidos (uma página poderia mandar ordens ao agente e levar os dados).');
-  if (agent.web && project.area === 'Financeiro') throw new Error('Projeto financeiro: agentes com pesquisa na web não são permitidos.');
-  if ((agent.mcpTools || []).length && project.area === 'Financeiro') throw new Error('Projeto financeiro: agentes com ferramentas MCP externas não são permitidos.');
-  if (agent.provider === 'agy' && project.area === 'Financeiro') throw new Error('Projeto financeiro: o Antigravity pesquisa na web por conta própria e isso não pode ser desligado. Use um agente do Codex ou do Claude Code neste projeto.');
-  if (['hermes'].includes(agent.provider) && project.area === 'Financeiro') throw new Error('Projeto financeiro: dados financeiros não são enviados a um provedor remoto (Hermes).');
+  assertFinancePolicy(project, agent);
   if (input.extraDir && (input.isolate || !['codex', 'claude', 'agy'].includes(agent.provider))) throw new Error('Pasta extra só pode ser autorizada para Codex, Claude Code ou Antigravity, sem worktree.');
   const extraDir = input.extraDir ? approvedExtraDir(input.extraDir, project) : null;
   // Valide os ajustes da missão antes de avançar o contador ou gravar qualquer registro.

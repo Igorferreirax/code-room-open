@@ -39,8 +39,14 @@ export function hostAllowed(hostHeader, port, bound) {
 export function originAllowed(origin, port, bound) {
   try {
     const u = new URL(origin);
-    const okProto = u.protocol === 'http:' || (u.protocol === 'https:' && /\.ts\.net$/i.test(u.hostname));
-    return okProto && hostAllowed(u.host, port, bound);
+    const p = u.port ? Number(u.port) : (u.protocol === 'https:' ? 443 : 80);
+    if (u.protocol === 'https:') {
+      return /\.ts\.net$/i.test(u.hostname) && (p === 443 || p === 8443) && hostAllowed(`${u.hostname}:${p}`, port, bound);
+    }
+    if (u.protocol === 'http:') {
+      return p === Number(port) && hostAllowed(`${u.hostname}:${p}`, port, bound);
+    }
+    return false;
   } catch { return false; }
 }
 
@@ -131,16 +137,18 @@ export function windowsFirewall(exe, port, { profile = true, run = execFile } = 
     try { return { ...JSON.parse(det.out), publicLan, ours: false }; } catch { return { error: det.err?.message || 'sem resposta', publicLan, ours: false }; }
   })();
 }
+const SYS32 = join(process.env.SystemRoot || 'C:\\Windows', 'System32');
+const PS_WIN = join(SYS32, 'WindowsPowerShell', 'v1.0', 'powershell.exe');
 export function firewallScript(action, exe, port) {
-  const q = v => "'" + String(v).replace(/'/g, "''") + "'";
+  const q = v => "'" + String(v).replace(/['\u2018\u2019\u201a\u201b]/g, m => m + m) + "'";
   if (action === 'remove') return `Remove-NetFirewallRule -DisplayName ${q(FIREWALL_RULE)} -ErrorAction SilentlyContinue`;
   if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error('Porta inválida.');
   return `Remove-NetFirewallRule -DisplayName ${q(FIREWALL_RULE)} -ErrorAction SilentlyContinue; New-NetFirewallRule -DisplayName ${q(FIREWALL_RULE)} -Direction Inbound -Action Allow -Protocol TCP -LocalPort ${port} -Program ${q(exe)} -Profile Any -RemoteAddress LocalSubnet,100.64.0.0/10 | Out-Null`;
 }
 export function changeFirewall(action, exe, port, run = execFile) {
   const inner = firewallScript(action, exe, port);
-  const outer = `$p=Start-Process powershell -Verb RunAs -Wait -PassThru -WindowStyle Hidden -ArgumentList '-NoProfile','-NonInteractive','-Command',$env:CR_FW; exit $p.ExitCode`;
-  return new Promise(resolve => run('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', outer], { timeout: 120000, windowsHide: true, env: { ...process.env, CR_FW: inner } }, err => {
+  const outer = `$p=Start-Process $env:CR_PS -Verb RunAs -Wait -PassThru -WindowStyle Hidden -ArgumentList '-NoProfile','-NonInteractive','-Command',$env:CR_FW; exit $p.ExitCode`;
+  return new Promise(resolve => run(PS_WIN, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', outer], { timeout: 120000, windowsHide: true, env: { ...process.env, CR_FW: inner, CR_PS: PS_WIN } }, err => {
     if (!err) return resolve({ ok: true });
     resolve({ ok: false, error: /cancel|recus|denied|negad|operation was canceled/i.test(String(err.message)) ? 'A permissão do Windows foi recusada. Clique em "Sim" quando ela aparecer.' : 'Não foi possível alterar o Firewall: ' + String(err.message).split(String.fromCharCode(10))[0].slice(0, 160) });
   }));

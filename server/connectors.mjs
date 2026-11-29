@@ -7,7 +7,7 @@ import { filesServer, NAME as FILES_MCP } from './files-mcp.mjs';
 import { approvalServer, NAME as APPROVAL_MCP, PROMPT_TOOL } from './permission-mcp.mjs';
 const effortOf = agent => effortsFor(agent.provider).includes(agent.effort) ? agent.effort : '';   // só níveis conhecidos chegam à linha de comando
 import { customConnectors, buildCustomCommand, getSpec, isCustom, findProgram, launcher } from './providers.mjs';
-import { loadHermesFile, sshArgs, findSsh } from './hermes.mjs';
+import { loadHermesFile, sshArgs, findSsh, validateHermes } from './hermes.mjs';
 import { claudeBrowserArgs, codexBrowserArgs, findLocalPlaywright, playwrightServer } from './browseruse.mjs';
 
 export function executable(name, candidates = []) {
@@ -26,7 +26,9 @@ function hermesConfig() {
     const text = readFileSync(join(homedir(), 'bin', 'hermes.bat'), 'utf8'), get = k => text.match(new RegExp(`set "${k}=([^"]+)"`, 'i'))?.[1]?.replace(/%USERPROFILE%/gi, homedir());
     const ssh = [join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'OpenSSH', 'ssh.exe')].find(existsSync) || executable('ssh');
     const key = get('SSH_KEY'), host = get('SSH_HOST'), bin = get('HERMES_BIN'), port = text.match(/ssh [^\r\n]*? -p (\d+)/)?.[1] || '22';
-    return ssh && key && host && bin && existsSync(key) ? { ssh, key, host, bin, port } : null;
+    if (!ssh || !key || !host || !bin || !existsSync(key)) return null;
+    const ok = validateHermes({ host, port: Number(port), key, bin });
+    return { ssh, ...ok, port: String(ok.port) };
   } catch { return null; }
 }
 export const REMOTE_PROVIDERS = ['hermes']; // não enxergam arquivos deste computador

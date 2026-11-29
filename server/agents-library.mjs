@@ -83,7 +83,9 @@ export const listAgentPacks = () => AGENT_PACKS.map(p => ({ id: p.id, name: p.na
 export function hireLibraryPack(store, saveAgent, saveTeam, { id, projectId, connected } = {}) {
   const pack = AGENT_PACKS.find(p => p.id === id); if (!pack) throw new Error('Equipe pronta não encontrada.');
   const project = projectId ? store.get('projects', projectId) : null; if (projectId && !project) throw new Error('Projeto não encontrado.');
-  const on = connected instanceof Set ? connected : new Set(connected || []); if (![...on].some(p => p !== 'hermes')) throw new Error('Conecte uma IA em Conexões antes de contratar.');
+  const rawOn = connected instanceof Set ? [...connected] : [...(connected || [])];
+  const on = new Set(project?.area === 'Financeiro' ? rawOn.filter(p => p !== 'hermes' && p !== 'agy' && !String(p).startsWith('x-')) : rawOn);
+  if (![...on].some(p => p !== 'hermes')) throw new Error(project?.area === 'Financeiro' ? 'Projetos Financeiro aceitam apenas Claude Code ou Codex conectados.' : 'Conecte uma IA em Conexões antes de contratar.');
   const byTemplate = new Map(), created = [], reused = [];
   for (const tid of pack.agents) {
     const t = AGENT_LIBRARY.find(a => a.id === tid), have = store.list('agents').find(a => String(a.name || '').toLowerCase() === t.name.toLowerCase());

@@ -44,8 +44,8 @@ export async function handle(msg, ctx) {
   return { jsonrpc: '2.0', id, error: { code: -32601, message: 'Método não suportado' } };
 }
 
-// Configuração para o Claude: endereço e chave de aprovação vão pelo ambiente do processo da ferramenta.
-export function approvalServer(taskId, { port = approvals.port, token = approvals.token } = {}) {
+// Configuração para o Claude: endereço e chave de aprovação (única por tarefa) vão pelo ambiente do processo da ferramenta.
+export function approvalServer(taskId, { port = approvals.port, token = approvals.tokenForTask(taskId) } = {}) {
   return { command: process.execPath, args: [fileURLToPath(import.meta.url)], env: { CODE_ROOM_APPROVAL_URL: `http://127.0.0.1:${port}`, CODE_ROOM_APPROVAL_TOKEN: token, CODE_ROOM_TASK: String(taskId || '') } };
 }
 

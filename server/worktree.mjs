@@ -6,7 +6,9 @@ import { join, relative, resolve } from 'node:path';
 // então duas tarefas de escrita podem rodar na mesma pasta de projeto ao mesmo tempo.
 // Nada é mesclado sozinho: a branch fica pronta para você revisar e integrar.
 // Alterações ainda não commitadas na pasta original NÃO aparecem na cópia (ela nasce do último commit).
-const git = (cwd, args) => new Promise((ok, no) => execFile('git', args, { cwd, windowsHide: true, timeout: 30000 }, (e, stdout, stderr) => e ? no(Object.assign(new Error((stderr || e.message).trim()), { code: e.code })) : ok(stdout.trim())));
+const NULL_DEV = process.platform === 'win32' ? 'NUL' : '/dev/null';
+const SAFE_GIT = ['-c', 'core.fsmonitor=false', '-c', `core.hooksPath=${NULL_DEV}`, '-c', 'safe.bareRepository=explicit'];
+const git = (cwd, args) => new Promise((ok, no) => execFile('git', [...SAFE_GIT, ...args], { cwd, windowsHide: true, timeout: 30000 }, (e, stdout, stderr) => e ? no(Object.assign(new Error((stderr || e.message).trim()), { code: e.code })) : ok(stdout.trim())));
 const fail = message => Object.assign(new Error(message), { failureKind: 'worktree_unavailable' });
 
 export async function createWorktree(projectPath, taskId, baseDir) {

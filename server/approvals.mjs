@@ -5,7 +5,9 @@
 // Quem pergunta é a ferramenta permission-mcp.mjs (ligada ao Claude por --permission-prompt-tool).
 // Ela fala com este servidor por 127.0.0.1 com uma chave própria, gerada a cada início do Code Room,
 // que só serve para pedir e consultar aprovações (não abre o resto da API).
-import { randomUUID, randomBytes } from 'node:crypto';
+import { randomUUID, randomBytes, timingSafeEqual } from 'node:crypto';
+import { dirname } from 'node:path';
+import { isForbiddenCommand } from './unblock.mjs';
 
 const WAIT_MS = 10 * 60 * 1000, KEEP_DONE_MS = 5 * 60 * 1000, MAX_PENDING = 30;
 const short = (s, n) => { s = String(s ?? ''); return s.length > n ? s.slice(0, n - 1) + '…' : s; };
@@ -21,16 +23,45 @@ export function describe(tool, input = {}) {
   return { title: `Usar ${short(tool, 60)}`, detail: short(JSON.stringify(i), 400), kind: 'outro' };
 }
 
-// "Permitir sempre neste pedido": mesmo programa (1ª palavra do comando) ou mesma ferramenta, na mesma tarefa.
-export const ruleKey = (tool, input = {}) => /^(Bash|PowerShell)$/.test(tool) ? `${tool}:${String(input?.command || '').trim().split(/\s+/)[0].toLowerCase()}` : tool;
+// "Permitir sempre neste pedido": mesmo programa simples (sem encadeamento de shell nem comando proibido)
+// ou mesma ferramenta (com escopo da pasta para arquivos), na mesma tarefa.
+const SHELL_META = /[;&|<>`$\r\n]/;
+const FILE_TOOLS = new Set(['Read', 'Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
+export const ruleKey = (tool, input = {}) => {
+  if (/^(Bash|PowerShell)$/.test(tool)) {
+    const cmd = String(input?.command || '').trim();
+    if (!cmd || SHELL_META.test(cmd)) return null;
+    const prog = cmd.split(/\s+/)[0].toLowerCase();
+    if (!prog || isForbiddenCommand(prog)) return null;
+    return `${tool}:${prog}`;
+  }
+  if (FILE_TOOLS.has(tool)) {
+    const fp = String(input?.file_path || input?.notebook_path || '').trim();
+    return fp ? `${tool}:${dirname(fp).toLowerCase()}` : null;
+  }
+  return tool;
+};
+
+const safeEq = (a, b) => typeof a === 'string' && typeof b === 'string' && a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
 
 export class Approvals {
   constructor({ now = () => Date.now(), onChange = () => {} } = {}) {
     this.now = now; this.onChange = onChange; this.token = randomBytes(24).toString('hex'); this.port = 4780;
-    this.items = new Map(); this.always = new Map(); this.log = [];   // always: taskId -> Set(ruleKey); log: o que o modo irrestrito liberou sozinho
+    this.items = new Map(); this.always = new Map(); this.taskTokens = new Map(); this.log = [];   // always: taskId -> Set(ruleKey); log: o que o modo irrestrito liberou sozinho
     this.taskInfo = () => null;                          // (taskId) -> { agent, project } para o cartão
   }
-  okToken(v) { return typeof v === 'string' && v.length === this.token.length && v === this.token; }
+  tokenForTask(taskId) {
+    const id = String(taskId || ''); if (!id) return this.token;
+    if (!this.taskTokens.has(id)) this.taskTokens.set(id, randomBytes(24).toString('hex'));
+    return this.taskTokens.get(id);
+  }
+  okToken(v, taskId = '') {
+    if (typeof v !== 'string' || !v) return false;
+    if (safeEq(v, this.token)) return true;
+    if (taskId) { const t = this.taskTokens.get(String(taskId)); return !!(t && safeEq(v, t)); }
+    for (const t of this.taskTokens.values()) if (safeEq(v, t)) return true;
+    return false;
+  }
   #sweep() {
     const t = this.now();
     for (const [id, a] of this.items) {
@@ -41,7 +72,8 @@ export class Approvals {
   ask({ taskId = '', tool = '', input = {} } = {}) {
     this.#sweep(); tool = String(tool || '').slice(0, 120);
     if (!tool) throw Object.assign(new Error('Falta a ferramenta.'), { status: 400 });
-    if (taskId && this.always.get(taskId)?.has(ruleKey(tool, input))) return { id: null, status: 'allow', auto: true };
+    const rk = ruleKey(tool, input);
+    if (taskId && rk && this.always.get(taskId)?.has(rk)) return { id: null, status: 'allow', auto: true };
     if ([...this.items.values()].filter(a => a.status === 'pending').length >= MAX_PENDING) return { id: null, status: 'deny', message: 'Muitos pedidos esperando resposta.' };
     const info = (taskId && this.taskInfo(taskId)) || {};
     // Agente em modo irrestrito: libera na hora, mas fica registrado (a pessoa vê o que foi feito sem perguntar).
@@ -54,11 +86,12 @@ export class Approvals {
     const a = this.items.get(String(id)); if (!a) throw Object.assign(new Error('Esse pedido já expirou.'), { status: 404 });
     if (a.status !== 'pending') return this.view(a);
     a.status = allow ? 'allow' : 'deny'; a.message = allow ? '' : 'A pessoa negou.'; a.doneAt = this.now();
-    if (allow && always && a.taskId) { const set = this.always.get(a.taskId) || new Set(); set.add(ruleKey(a.tool, a.input)); this.always.set(a.taskId, set); }
+    const rk = allow && always && a.taskId ? ruleKey(a.tool, a.input) : null;
+    if (rk) { const set = this.always.get(a.taskId) || new Set(); set.add(rk); this.always.set(a.taskId, set); }
     this.onChange(); return this.view(a);
   }
-  // Tarefa acabou: o que ela deixou pendente cai (a IA já não espera) e as regras "sempre" somem.
-  endTask(taskId) { let changed = false; for (const a of this.items.values()) if (a.taskId === taskId && a.status === 'pending') { a.status = 'deny'; a.message = 'A tarefa terminou.'; a.doneAt = this.now(); changed = true; } this.always.delete(taskId); if (changed) this.onChange(); }
+  // Tarefa acabou: o que ela deixou pendente cai (a IA já não espera) e as regras "sempre" e o token da tarefa somem.
+  endTask(taskId) { let changed = false; for (const a of this.items.values()) if (a.taskId === taskId && a.status === 'pending') { a.status = 'deny'; a.message = 'A tarefa terminou.'; a.doneAt = this.now(); changed = true; } this.always.delete(taskId); this.taskTokens.delete(String(taskId || '')); if (changed) this.onChange(); }
   view(a) { return { id: a.id, taskId: a.taskId, title: a.title, detail: a.detail, kind: a.kind, tool: a.tool, agent: a.agent, project: a.project, assistant: a.assistant, at: new Date(a.at).toISOString(), status: a.status }; }
   pending() { this.#sweep(); return [...this.items.values()].filter(a => a.status === 'pending').map(a => this.view(a)); }
 }

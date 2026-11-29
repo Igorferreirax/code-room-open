@@ -16,7 +16,7 @@ export async function cleanWorkDirs(input, projectPath) {
   const proj = await realpath(projectPath).catch(() => projectPath), out = [], seen = new Set();
   for (const item of input) {
     const raw = String(item?.path ?? '').trim().replace(/[\\/]+$/, ''); if (!raw) continue;
-    if (!isAbsolute(raw) || raw.length > 400 || /[\0\r\n]/.test(raw)) throw new Error('Cada pasta precisa ser um caminho completo (ex.: C:\\Users\\voce\\Desktop).');
+    if (/^(\\\\|\/\/)/.test(raw) || !isAbsolute(raw) || raw.length > 400 || /[\0\r\n]/.test(raw)) throw new Error('Cada pasta precisa ser um caminho completo (ex.: C:\\Users\\voce\\Desktop).');
     let real; try { real = await realpath(raw); if (!(await stat(real)).isDirectory()) throw 0; } catch { throw new Error(`A pasta não existe: ${raw}`); }
     if (forbiddenRef(real)) throw new Error(`Pasta protegida pelo sistema (raiz do disco, Windows, Arquivos de Programas): ${raw}`);
     if (inside(real, proj) || real.toLowerCase() === resolve(proj).toLowerCase()) throw new Error('Essa pasta já faz parte do projeto.');
@@ -26,10 +26,17 @@ export async function cleanWorkDirs(input, projectPath) {
   return out;
 }
 
-// Na hora da tarefa: só as que ainda existem (uma pasta apagada ou movida não derruba a tarefa, só some da lista).
+// Na hora da tarefa: só as que ainda existem e continuam válidas (não foram trocadas por link/pasta protegida).
 export async function liveWorkDirs(list = []) {
   const ok = [], missing = [];
-  for (const d of Array.isArray(list) ? list : []) { try { if ((await stat(d.path)).isDirectory()) ok.push({ path: d.path, write: d.write !== false }); else missing.push(d.path); } catch { missing.push(d.path); } }
+  for (const d of Array.isArray(list) ? list : []) {
+    try {
+      if (/^(\\\\|\/\/)/.test(String(d?.path || ''))) { missing.push(d.path); continue; }
+      const real = await realpath(d.path);
+      if ((await stat(real)).isDirectory() && !forbiddenRef(real) && resolve(real).toLowerCase() === resolve(d.path).toLowerCase()) ok.push({ path: real, write: d.write !== false });
+      else missing.push(d.path);
+    } catch { missing.push(d.path); }
+  }
   return { ok, missing };
 }
 

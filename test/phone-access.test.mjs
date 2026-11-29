@@ -13,7 +13,7 @@ test('firewall: a regra é só deste programa e desta porta, só para rede local
 });
 
 test('firewall: recusar a permissão do Windows vira mensagem clara; sucesso devolve ok', async () => {
-  const ok = await changeFirewall('add', 'node.exe', 4780, (cmd, args, opts, cb) => { assert.equal(cmd, 'powershell.exe'); assert.ok(opts.env.CR_FW.includes('New-NetFirewallRule')); cb(null, '', ''); });
+  const ok = await changeFirewall('add', 'node.exe', 4780, (cmd, args, opts, cb) => { assert.match(cmd, /powershell\.exe$/i); assert.ok(opts.env.CR_FW.includes('New-NetFirewallRule')); cb(null, '', ''); });
   assert.deepEqual(ok, { ok: true });
   const no = await changeFirewall('add', 'node.exe', 4780, (c, a, o, cb) => cb(new Error('The operation was canceled by the user')));
   assert.equal(no.ok, false); assert.match(no.error, /permissão do Windows foi recusada/);

@@ -3,7 +3,7 @@ import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { readFileSync, writeFileSync, existsSync, mkdirSync, statSync, createReadStream } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { realpath, stat, readFile } from 'node:fs/promises';
-import { resolve, dirname, join, isAbsolute } from 'node:path';
+import { resolve, dirname, join, isAbsolute, extname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Store } from './store.mjs';
 import { Runner } from './runner.mjs';
@@ -43,7 +43,7 @@ function scanSkills(projectPath, opts = {}) {
   if (skillCache.size > 12) skillCache.delete(skillCache.keys().next().value);
   return entry.p;
 }
-import { objectivePreview, createTask, retryTask } from './tasks.mjs';
+import { objectivePreview, createTask, retryTask, assertFinancePolicy } from './tasks.mjs';
 import { safeFile, contentType, mintToken, checkToken } from './deliverables.mjs';
 import { emptyContext, cleanContext } from './context.mjs';
 import { KNOWN_CAPABILITIES } from './supervisor.mjs';
@@ -56,14 +56,14 @@ import { simulateFlow } from './simulate.mjs';
 import { approveSubtask, dismissSubtask } from './subtasks.mjs';
 import { ApiLibrary } from './apilib.mjs';
 import { transcribeGroq, rawBody, audioExt } from './voice-transcribe.mjs';
-import { applyUnblocks, NEVER } from './unblock.mjs';
+import { applyUnblocks, NEVER, isForbiddenCommand } from './unblock.mjs';
 import { SyncIas } from './sync-ias.mjs';
 import { Outbox, loggedFetch } from './outbound.mjs';
 import { usageReport, suggest as economySuggest, applySuggestions, undoEconomy } from './economy.mjs';
 import { Social, CATALOG as SOCIAL_CATALOG } from './social.mjs';
 import { Notifier } from './notify.mjs';
 import { Metrics } from './metrics.mjs';
-import { cleanRefs, scanReference } from './referencias.mjs';
+import { cleanRefs, scanReference, forbiddenRef } from './referencias.mjs';
 import { cleanConfig as obsClean, checkVault as obsCheck, findNotes as obsFind, termsOf as obsTerms, renderBlock as obsRender, saveNote as obsSave, clearCache as obsClear, DEFAULTS as OBS_DEFAULTS } from './obsidian.mjs';
 import { mcpInfo, mcpActivate, mcpDeactivate } from './mcpsetup.mjs';
 import { Power } from './power.mjs';
@@ -95,7 +95,7 @@ import { setCustom, customSpecs, validateSpec, testSpec, catalogView, getSpec, M
 import { GOALS, PLAYBOOKS, getPolicy, savePolicy, quotaHeadroom, policyPromptLine, aletheCommandReport, startComparison, polishDictationWithAi } from './alethe-playbook.mjs';
 import { acquireInstanceLock } from './single-instance.mjs';
 import { findOtherInstances, otherInstanceNotice } from './other-instance.mjs';
-import { scanLocalPorts, scanProjectPages, previewRevision, liveContentType, proxyLocalPort, localPortFrameable, studioSelection } from './live-preview.mjs';
+import { scanLocalPorts, scanProjectPages, previewRevision, liveContentType, LIVE_MIME, proxyLocalPort, localPortFrameable, studioSelection } from './live-preview.mjs';
 import { revertTaskChanges, planRevert } from './task-checkpoint.mjs';
 import { localOnlyReason, mobileActionAllowed, deviceState, hostActionAllowed, deviceRouteAllowed } from './access-policy.mjs';
 import { validateTaskArtifacts } from './quality-gates.mjs';
@@ -123,10 +123,29 @@ function projectTeamIds(project) {
 }
 const origins = [`http://127.0.0.1:${port}`, `http://localhost:${port}`];
 let netCfg = loadNetwork(data), bound = []; // endereços extras em que o serviço escuta (Tailscale e/ou rede local)
-const throttle = new Throttle(), devices = new Devices(store);
-// O bloqueio por tentativas erradas vale só para quem vem de fora deste computador (o dono nunca se tranca para fora).
+const throttle = new Throttle(), pairThrottle = new Throttle(), devices = new Devices(store);
+// Conexão local DIRETA: loopback sem proxy reverso (ex.: tailscale serve encaminha tráfego remoto por 127.0.0.1 com Host *.ts.net e cabeçalhos X-Forwarded-*).
 const isLocal = ip => ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1';
-const tBlocked = ip => !isLocal(ip) && throttle.blocked(ip), tFail = ip => { if (!isLocal(ip)) throttle.fail(ip); }, tOk = ip => { if (!isLocal(ip)) throttle.ok(ip); };
+const isProxied = req => Boolean(req.headers['x-forwarded-for'] || req.headers['x-forwarded-host'] || req.headers['x-forwarded-proto'] || req.headers.forwarded || req.headers['tailscale-user-login']);
+const isDirectLocal = req => {
+  if (!isLocal(req.socket.remoteAddress) || isProxied(req)) return false;
+  const h = String(req.headers.host || '').toLowerCase();
+  return h === `127.0.0.1:${port}` || h === `localhost:${port}`;
+};
+const clientKey = req => {
+  if (isDirectLocal(req)) return null;
+  if (isLocal(req.socket.remoteAddress)) {
+    const xff = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+    return xff ? `proxy:${xff}` : `proxy:${String(req.headers['tailscale-user-login'] || req.headers.host || 'unknown').slice(0, 120)}`;
+  }
+  return req.socket.remoteAddress || 'unknown';
+};
+const tBlocked = req => { const k = clientKey(req); return !!k && throttle.blocked(k); };
+const tFail = req => { const k = clientKey(req); if (k) throttle.fail(k); };
+const tOk = req => { const k = clientKey(req); if (k) throttle.ok(k); };
+const pBlocked = req => { const k = clientKey(req); return !!k && pairThrottle.blocked(k); };
+const pFail = req => { const k = clientKey(req); if (k) pairThrottle.fail(k); };
+const pOk = req => { const k = clientKey(req); if (k) pairThrottle.ok(k); };
 
 // Histórico da versão 0.1 guardava cada execução como "run" sem tarefa lógica. Vira tarefa legada, sem reexecução.
 for (const r of store.list('runs')) {
@@ -258,7 +277,8 @@ function retryNow(id) {
   t.limits.maxAttempts = Math.min(5, Math.max(t.limits.maxAttempts, t.attemptCount + 1));
   // A tarefa guarda uma cópia do agente de quando foi criada; repetir usa o agente como está AGORA (senão a correção de modelo, IA ou permissão não valia).
   const cur = t.agent?.id ? store.get('agents', t.agent.id) : null;
-  if (cur) { if (cur.provider === 'agy' && t.project?.area === 'Financeiro') throw new Error('Projetos financeiros não usam o Antigravity.'); const { look, revision, ...fresh } = cur; t.agent = { ...t.agent, ...fresh }; }
+  if (cur) { assertFinancePolicy(t.project, cur); const { look, revision, ...fresh } = cur; t.agent = { ...t.agent, ...fresh }; }
+  else assertFinancePolicy(t.project, t.agent);
   store.put('tasks', t);   // grava o novo limite: retryTask lê a tarefa de novo (sem isso, “Limite de 1 tentativa” bloqueava quem foi interrompido por reinício)
   const r = retryTask(store, id); void runner.pump(); return r;
 }
@@ -342,9 +362,11 @@ Onde salvar: ${job.outputNote}` : ''), requestId = `folder:${job.id}:${nonce}`;
 });
 // Cadastrar uma pasta que já existe como projeto (tela Projetos e ação "importar_projeto" do Assistente).
 async function registerProject(b) {
-  const path = text(b.path, 2000); if (!isAbsolute(path)) throw new Error('Informe o caminho completo da pasta.');
+  const path = text(b.path, 2000);
+  if (/^(\\\\|\/\/)/.test(path) || !isAbsolute(path)) throw new Error('Informe o caminho completo de uma pasta local.');
   if (b.createSub === true) return createProjectFolder({ name: text(b.name), area: optional(b.area, 60), parent: path });   // “criar uma subpasta nova com o nome do projeto dentro desta pasta”
   const canonical = await realpath(path); if (!(await stat(canonical)).isDirectory()) throw new Error('Selecione uma pasta.');
+  if (forbiddenRef(canonical, { dataDir: '' })) throw new Error('Esta pasta é protegida pelo sistema e não pode ser cadastrada como projeto.');
   if (store.list('projects').some(x => x.path === canonical)) throw new Error('Esta pasta já está cadastrada.');
   return store.put('projects', { id: randomUUID(), name: text(b.name), path: canonical, area: optional(b.area, 60) || 'Geral', createdAt: new Date().toISOString() });
 }
@@ -372,7 +394,7 @@ function okKey(value) { const a = Buffer.from(value || ''), b = Buffer.from(key)
 // 'master' = chave do PC; 'device' = token de um celular pareado (revogável, sem acesso a rede, aparelhos e registro de projetos).
 function authLevel(req) { const v = req.headers['x-code-room-key']; if (okKey(v)) return 'master'; return devices.verify(v, req.socket.remoteAddress) ? 'device' : null; }
 function isLocalMcp(req) {
-  if (!isLocal(req.socket.remoteAddress)) return false;
+  if (!isDirectLocal(req)) return false;
   try {
     const saved = Buffer.from(readFileSync(join(data, 'mcp-token'), 'utf8').trim());
     const used = Buffer.from(req.headers['x-code-room-key']);
@@ -394,7 +416,7 @@ function saveAgent(b) {
           if (!Array.isArray(b.skillIds) || b.skillIds.length > 8 || b.skillIds.some(s => typeof s !== 'string')) throw new Error('Escolha até 8 skills.');
           const prev = b.id ? store.get('agents', b.id) : null;
           const commands = [...new Set((b.commands ?? prev?.commands ?? []).map(c => String(c).trim()).filter(Boolean))]; if (commands.length > 10 || commands.some(c => !/^[\w.-]{1,40}$/.test(c))) throw new Error('Programas liberados: até 10 nomes simples (ex.: yt-dlp, ffmpeg), sem caminhos nem espaços.');
-          if (commands.some(c => NEVER.has(c.toLowerCase().replace(/\.(exe|cmd|bat)$/i, '')) || /^remove-item$/i.test(c))) throw new Error('Shells e comandos de exclusão (powershell, cmd, bash, rm, del) nunca podem ser liberados.');
+          if (commands.some(c => isForbiddenCommand(c))) throw new Error('Shells e comandos de exclusão (powershell, cmd, bash, rm, del) nunca podem ser liberados.');
           const mcpTools = [...new Set((b.mcpTools ?? prev?.mcpTools ?? []).map(c => String(c).trim()).filter(Boolean))]; if (mcpTools.length > 6 || mcpTools.some(c => !/^[\w-]{1,40}$/.test(c))) throw new Error('Ferramentas MCP liberadas: até 6 nomes de servidor (ex.: flow-studio, elevenlabs), sem espaços.');
           if (mcpTools.length && b.provider !== 'claude') throw new Error('A liberação de ferramentas MCP só vale para o Claude Code.');
           const caps = b.capabilities ?? prev?.capabilities ?? []; if (!Array.isArray(caps) || caps.some(c => !KNOWN_CAPABILITIES.includes(c))) throw new Error(`Capacidades válidas: ${KNOWN_CAPABILITIES.join(', ')}.`);
@@ -465,7 +487,18 @@ function saveLink(b) {
   const when = ['approved', 'rejected'].includes(b.when) ? b.when : 'always';   // quando seguir: sempre, só se aprovado ou só se reprovado
   return store.put('links', { id: randomUUID(), projectId: project.id, from: from.id, to: to.id, maxHops, when, enabled: true, createdAt: new Date().toISOString() });
 }
-async function body(req, limit = 100000) { let size = 0, chunks = [], tooLarge = false; for await (const chunk of req) { size = Math.min(limit + 1, size + chunk.length); if (size > limit) { tooLarge = true; chunks = []; continue; } if (!tooLarge) chunks.push(chunk); } if (tooLarge) throw Object.assign(new Error('Requisição muito grande'), { status: 413 }); return JSON.parse(Buffer.concat(chunks).toString() || '{}'); }
+async function body(req, limit = 100000) {
+  const maxDrain = limit + 4 * 1024 * 1024;
+  let size = 0, drained = 0, chunks = [], tooLarge = false;
+  for await (const chunk of req) {
+    drained += chunk.length;
+    size = Math.min(limit + 1, size + chunk.length);
+    if (size > limit) { tooLarge = true; chunks = []; if (drained > maxDrain) { req.destroy(); break; } continue; }
+    chunks.push(chunk);
+  }
+  if (tooLarge) throw Object.assign(new Error('Requisição muito grande'), { status: 413 });
+  return JSON.parse(Buffer.concat(chunks).toString() || '{}');
+}
 function send(res, status, value) { res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(value)); }
 
 // Linha do tempo e contexto das tarefas em execução: os últimos passos de ferramenta e o tamanho do contexto (Claude).
@@ -484,7 +517,12 @@ const canRequestMobileChanges = t => {
 const mobileAgentOf = pl => {
   if (pl.agentId) return [store.get('agents', pl.agentId)];
   if (pl.teamId) return (store.get('teams', pl.teamId)?.members || []).map(m => store.get('agents', m.agentId));
-  if (pl.taskId) return [store.get('tasks', pl.taskId)?.agent];
+  if (pl.taskId) {
+    const t = store.get('tasks', pl.taskId);
+    if (!t || t.extraDir) return [];
+    return [t.agent, t.agent?.id ? store.get('agents', t.agent.id) : null].filter(Boolean);
+  }
+  if (pl.from || pl.to) return [pl.from ? store.get('agents', pl.from) : null, pl.to ? store.get('agents', pl.to) : null].filter(Boolean);
   return [];
 };
 const mobileAllowsAction = act => mobileActionAllowed(act, { agentOf: mobileAgentOf }) && hostActionAllowed(act, { local: false });
@@ -492,6 +530,8 @@ const mobileAssistantStatus = st => ({
   ...st, desktopPath: null, downloadsPath: null, documentsPath: null, autonomy: 'ask', unrestricted: false, mobile: true,
   messages: (st.messages || []).map(m => ({
     ...m, canUndoFolder: false,
+    ...(m.context ? { context: { ...m.context, extraDir: null } } : {}),
+    ...(Array.isArray(m.thumbs) ? { thumbs: m.thumbs.filter(th => !th?.external) } : {}),
     actions: (m.actions || []).map(({ payload, ...a }) => ({ ...a, desktopOnly: !mobileAllowsAction({ ...a, payload }) })),
   })),
 });
@@ -518,14 +558,15 @@ const taskOfRun = run => store.get('tasks', run) ? run : store.get('runs', run)?
 
 // Entrega um arquivo com suporte a Range (avançar/voltar no player). Só é chamado depois de validar token e caminho.
 const doneHtml = (ok, msg) => `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Code Room</title><body style="font-family:system-ui;background:#0b1426;color:#e6edf7;display:grid;place-items:center;min-height:100vh;margin:0"><div style="max-width:440px;padding:28px;text-align:center"><h1 style="font-size:1.4rem">${ok ? 'YouTube conectado' : 'Não foi possível conectar'}</h1><p>${msg.replace(/[<>&]/g, c => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;' }[c]))}</p><p style="opacity:.7">Pode fechar esta aba e voltar ao Code Room.</p></div></body>`;
+const pipeFile = (res, stream) => { stream.on('error', () => { if (!res.headersSent) res.writeHead(404); res.destroy(); }); stream.pipe(res); };
 async function serveRange(req, res, file, type) {
   const size = (await stat(file)).size, range = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range || '');
   const head = { 'Content-Type': type, 'Accept-Ranges': 'bytes', 'Cache-Control': 'no-store', 'Content-Security-Policy': "sandbox; default-src 'none'; media-src 'self'; img-src 'self'" };
-  if (!range) { res.writeHead(200, { ...head, 'Content-Length': size }); return createReadStream(file).pipe(res); }
+  if (!range) { res.writeHead(200, { ...head, 'Content-Length': size }); return pipeFile(res, createReadStream(file)); }
   let start = range[1] === '' ? Math.max(0, size - Number(range[2])) : Number(range[1]), end = range[1] === '' || range[2] === '' ? size - 1 : Math.min(Number(range[2]), size - 1);
   if (!(start <= end) || start >= size) { res.writeHead(416, { 'Content-Range': `bytes */${size}` }); return res.end(); }
   res.writeHead(206, { ...head, 'Content-Range': `bytes ${start}-${end}/${size}`, 'Content-Length': end - start + 1 });
-  createReadStream(file, { start, end }).pipe(res);
+  pipeFile(res, createReadStream(file, { start, end }));
 }
 // ---------- Prévia isolada ----------
 // O conteúdo ativo dos projetos (HTML/JS de /live e o proxy /lp de servidores dev) roda numa ORIGEM DEDICADA (porta
@@ -536,7 +577,13 @@ async function serveRange(req, res, file, type) {
 let previewPort = Number(process.env.CODE_ROOM_PREVIEW_PORT) || (port === 4780 ? 4781 : 0);
 let previewOn = false;
 const PANEL_ANCESTORS = `frame-ancestors http://127.0.0.1:${port} http://localhost:${port}`;
-const SANDBOX_PREVIEW_CSP = "sandbox allow-scripts allow-forms allow-popups allow-modals allow-downloads allow-popups-to-escape-sandbox; frame-ancestors 'self'";
+const SANDBOX_PREVIEW_CSP = "sandbox allow-scripts allow-forms allow-popups allow-modals; frame-ancestors 'self'";
+const LIVE_BLOCKED_NAME = /^(secrets?|credentials?)([._-]|$)/i;
+const livePathAllowed = (rawRel, file) => {
+  const segs = String(rawRel || '').split(/[\\/]+/).filter(Boolean);
+  if (segs.some(s => s.startsWith('.') || s.includes(':') || LIVE_BLOCKED_NAME.test(s))) return false;
+  return Object.hasOwn(LIVE_MIME, extname(file).toLowerCase());
+};
 async function servePreview(req, res, url, csp) { return (await servePreviewRoute(req, res, url, csp)) !== false; }
 async function servePreviewRoute(req, res, url, csp) {
     // Pré-visualização interativa de projeto (Navegador Interno: HyperFrames, sites, landing pages). Nunca para Financeiro.
@@ -546,19 +593,22 @@ async function servePreviewRoute(req, res, url, csp) {
       if (!pr || isInternal(pr) || pr.area === 'Financeiro' || !checkToken(key, `live:${lv[1]}`, lv[2])) return send(res, 403, { error: 'Link de pré-visualização inválido ou expirado.' });
       const rawRel = (lv[3] || 'index.html').split('/').filter(Boolean).map(decodeURIComponent).join('/') || 'index.html';
       let file = await safeFile(pr.path, rawRel);
-      if ((await stat(file)).isDirectory()) file = await safeFile(pr.path, `${rawRel}/index.html`);
+      let relChecked = rawRel;
+      if ((await stat(file)).isDirectory()) { relChecked = `${rawRel}/index.html`; file = await safeFile(pr.path, relChecked); }
+      if (!livePathAllowed(relChecked, file)) return send(res, 403, { error: 'Tipo de arquivo não permitido na pré-visualização.' });
       const ct = liveContentType(file);
+      const size = (await stat(file)).size;
       if (/^(video|audio)\//.test(ct)) {
-        const size = (await stat(file)).size, range = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range || '');
+        const range = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range || '');
         const head = { 'Content-Type': ct, 'Accept-Ranges': 'bytes', 'Cache-Control': 'no-store', 'Content-Security-Policy': csp };
-        if (!range) { res.writeHead(200, { ...head, 'Content-Length': size }); return createReadStream(file).pipe(res); }
+        if (!range) { res.writeHead(200, { ...head, 'Content-Length': size }); return pipeFile(res, createReadStream(file)); }
         const start = range[1] === '' ? Math.max(0, size - Number(range[2])) : Number(range[1]), end = range[1] === '' || range[2] === '' ? size - 1 : Math.min(Number(range[2]), size - 1);
         if (!(start <= end) || start >= size) { res.writeHead(416, { 'Content-Range': `bytes */${size}` }); return res.end(); }
         res.writeHead(206, { ...head, 'Content-Range': `bytes ${start}-${end}/${size}`, 'Content-Length': end - start + 1 });
-        return createReadStream(file, { start, end }).pipe(res);
+        return pipeFile(res, createReadStream(file, { start, end }));
       }
-      res.writeHead(200, { 'Content-Type': ct, 'Cache-Control': 'no-store', 'Content-Security-Policy': csp });
-      return res.end(await readFile(file));
+      res.writeHead(200, { 'Content-Type': ct, 'Content-Length': size, 'Cache-Control': 'no-store', 'Content-Security-Policy': csp });
+      return pipeFile(res, createReadStream(file));
     }
     // Proxy local reverso (/lp/:porta/:token/...) para servidores dev locais no Navegador Interno (evita X-Frame-Options: deny e funciona pelo celular).
     const lpm = url.pathname.match(/^\/lp\/(\d{4,5})\/([a-z0-9.]+)(?:\/(.*))?$/);
@@ -661,33 +711,40 @@ const handle = async (req, res) => {
     }
     if (url.pathname.startsWith('/api/')) {
       const get = req.method === 'GET', p = url.pathname;
-      // Pedidos de aprovação da ferramenta permission-mcp (a IA rodando neste computador). Chave própria, só no 127.0.0.1.
+      const directLocal = isDirectLocal(req);
+      // Pedidos de aprovação da ferramenta permission-mcp (a IA rodando neste computador). Chave própria, só no 127.0.0.1 direto.
       if (p === '/api/approvals/ask' || (get && /^\/api\/approvals\/[\w-]{36}$/.test(p) && req.headers['x-code-room-approval'])) {
-        if (!isLocal(ip) || !approvals.okToken(req.headers['x-code-room-approval'])) return send(res, 403, { error: 'Chave de aprovação inválida.' });
-        if (p === '/api/approvals/ask') { if (req.method !== 'POST') return send(res, 405, { error: 'Use POST.' }); return send(res, 200, approvals.ask(await body(req))); }
+        const tok = req.headers['x-code-room-approval'];
+        if (!directLocal || !approvals.okToken(tok)) return send(res, 403, { error: 'Chave de aprovação inválida.' });
+        if (p === '/api/approvals/ask') {
+          if (req.method !== 'POST') return send(res, 405, { error: 'Use POST.' });
+          const b = await body(req);
+          if (!approvals.okToken(tok, b.taskId)) return send(res, 403, { error: 'Chave de aprovação não corresponde a esta tarefa.' });
+          return send(res, 200, approvals.ask(b));
+        }
         return send(res, 200, approvals.get(p.split('/').pop()));
       }
-      // Pareamento de celular: endpoint sem a chave principal. Código de uso único + limite de tentativas por endereço.
+      // Pareamento de celular: endpoint sem a chave principal. Código de uso único + limite de tentativas próprio por endereço.
       if (p === '/api/pair' && req.method === 'POST') {
-        if (tBlocked(ip)) return send(res, 429, { error: 'Muitas tentativas. Aguarde alguns minutos.' });
+        if (pBlocked(req)) return send(res, 429, { error: 'Muitas tentativas. Aguarde alguns minutos.' });
         if (!req.headers['content-type']?.startsWith('application/json')) return send(res, 415, { error: 'Envie JSON' });
         const b = await body(req);
-        try { const r = devices.redeem(b.code, b.name, ip); tOk(ip); return send(res, 200, r); } catch (e) { tFail(ip); throw e; }
+        try { const r = devices.redeem(b.code, b.name, clientKey(req) || ip); pOk(req); return send(res, 200, r); } catch (e) { pFail(req); throw e; }
       }
       if (get && p === '/api/publish/google/callback') {
         const html = (code, ok, msg) => { res.writeHead(code, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'" }); res.end(doneHtml(ok, msg)); };
-        if (!isLocal(ip)) return html(403, false, 'A conexão só pode ser concluída no próprio computador.');
+        if (!directLocal) return html(403, false, 'A conexão só pode ser concluída no próprio computador.');
         if (url.searchParams.get('error')) return html(400, false, 'Você não autorizou o acesso. Nada foi conectado.');
         try { await publisher.callback(url.searchParams.get('code'), url.searchParams.get('state')); return html(200, true, 'A conta foi autorizada para enviar vídeos.'); } catch (e) { return html(400, false, e.message); }
       }
-      if (tBlocked(ip)) return send(res, 429, { error: 'Muitas tentativas. Aguarde alguns minutos.' });
+      if (tBlocked(req) || pBlocked(req)) return send(res, 429, { error: 'Muitas tentativas. Aguarde alguns minutos.' });
       const auth = authLevel(req);
-      if (!auth) { tFail(ip); return send(res, 401, { error: 'Abra o Code Room pelo iniciador ou informe a chave local.' }); }
-      tOk(ip);
+      if (!auth) { tFail(req); return send(res, 401, { error: 'Abra o Code Room pelo iniciador ou informe a chave local.' }); }
+      if (auth === 'master') tOk(req);
       const mcpRequest = auth === 'device' && ((req.method === 'POST' && p === '/api/tasks') || (get && /^\/api\/tasks\/[a-zA-Z0-9-]+$/.test(p))) && isLocalMcp(req);
       if (auth === 'device' && !mcpRequest && !deviceRouteAllowed(req.method, p)) return send(res, 403, { error: 'Abra essa função no computador.' });
-      // Operações que executam coisas no computador: só com a chave principal e pedindo do próprio computador.
-      { const why = localOnlyReason(req.method, p); if (why && !(auth === 'master' && isLocal(ip))) return send(res, 403, { error: `Só no próprio computador (${why}).` }); }
+      // Operações que executam coisas no computador: só com a chave principal e pedindo diretamente do próprio computador.
+      { const why = localOnlyReason(req.method, p); if (why && !(auth === 'master' && directLocal)) return send(res, 403, { error: `Só no próprio computador (${why}).` }); }
       if (get && p === '/api/updates') return send(res, 200, updates.status());
       if (get && p === '/api/retention') { masterOnly(auth); return send(res, 200, await retentionScan({ store, dataDir: data, appDir: root, days: Number(new URL(req.url, 'http://x').searchParams.get('days')) || 7 })); }
       if (get && p === '/api/startup') { masterOnly(auth); return send(res, 200, startupState()); }
@@ -734,7 +791,7 @@ const handle = async (req, res) => {
           const saved = store.get('settings', workspaceSettingsId(id));
           return saved ? [[id, saved.layout]] : [];
         }));
-        const out = { workspace, orchestrationPolicy: getPolicy(store), previewOrigin: previewOn && auth === 'master' && isLocal(ip) ? `http://127.0.0.1:${previewPort}` : null, folderJobs: store.list('folderjobs').map(j => folderJobs.view(j)), notices: store.list('notices').filter(n => !n.seen).sort((a, b) => b.at.localeCompare(a.at)).slice(0, 5), projects: store.list('projects').filter(x => !isInternal(x)).map(x => ({ ...x, teamIds: projectTeamIds(x) })), agents: store.list('agents').filter(x => !isInternal(x)), teams: store.list('teams'), links: store.list('links'), channels: store.list('channels'), recipes: store.list('recipes').sort((x, y) => x.name.localeCompare(y.name)), recipeRuns: store.list('recipeRuns').sort((x, y) => y.createdAt.localeCompare(x.createdAt)).slice(0, 30), batches: store.list('batches').sort((x, y) => y.createdAt.localeCompare(x.createdAt)), posts: store.list('posts').sort((x, y) => y.createdAt.localeCompare(x.createdAt)).slice(0, 100), batchCosts: orchestrator.batches.costs(), runs: tasks, socialProposals: store.list('socialPosts').filter(x => x.status === 'proposta').sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 20), subtasks: store.list('subtasks').filter(x => x.status === 'proposed').sort((a, b) => b.at.localeCompare(a.at)).slice(0, 20), plans: store.list('plans').sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 20).map(p => ({ id: p.id, status: p.status, errors: p.errors, request: p.request.slice(0, 200), projectId: p.projectId, flowId: p.flowId, plan: p.plan, createdAt: p.createdAt })), flows: store.list('flows').map(f => ({ id: f.id, kind: f.kind, status: f.status, verdict: f.verdict, objective: f.objective.slice(0, 200), projectId: f.projectId, teamId: f.teamId })), routines: store.list('routines').map(r => ({ ...r, running: routines.isRunning(r) })), limits: store.get('settings', 'limits') || {}, prices: store.get('settings', 'prices') || {}, connectors: connectors().map(({ path, ...c }) => ({ ...c, available: !!path })), runtime: { memoryMB: Math.round(process.memoryUsage().rss / 1048576), version: VERSION, ...runner.status(), lastSeq: store.lastSeq() } };
+        const out = { workspace, orchestrationPolicy: getPolicy(store), previewOrigin: previewOn && auth === 'master' && directLocal ? `http://127.0.0.1:${previewPort}` : null, folderJobs: store.list('folderjobs').map(j => folderJobs.view(j)), notices: store.list('notices').filter(n => !n.seen).sort((a, b) => b.at.localeCompare(a.at)).slice(0, 5), projects: store.list('projects').filter(x => !isInternal(x)).map(x => ({ ...x, teamIds: projectTeamIds(x) })), agents: store.list('agents').filter(x => !isInternal(x)), teams: store.list('teams'), links: store.list('links'), channels: store.list('channels'), recipes: store.list('recipes').sort((x, y) => x.name.localeCompare(y.name)), recipeRuns: store.list('recipeRuns').sort((x, y) => y.createdAt.localeCompare(x.createdAt)).slice(0, 30), batches: store.list('batches').sort((x, y) => y.createdAt.localeCompare(x.createdAt)), posts: store.list('posts').sort((x, y) => y.createdAt.localeCompare(x.createdAt)).slice(0, 100), batchCosts: orchestrator.batches.costs(), runs: tasks, socialProposals: store.list('socialPosts').filter(x => x.status === 'proposta').sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 20), subtasks: store.list('subtasks').filter(x => x.status === 'proposed').sort((a, b) => b.at.localeCompare(a.at)).slice(0, 20), plans: store.list('plans').sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 20).map(p => ({ id: p.id, status: p.status, errors: p.errors, request: p.request.slice(0, 200), projectId: p.projectId, flowId: p.flowId, plan: p.plan, createdAt: p.createdAt })), flows: store.list('flows').map(f => ({ id: f.id, kind: f.kind, status: f.status, verdict: f.verdict, objective: f.objective.slice(0, 200), projectId: f.projectId, teamId: f.teamId })), routines: store.list('routines').map(r => ({ ...r, running: routines.isRunning(r) })), limits: store.get('settings', 'limits') || {}, prices: store.get('settings', 'prices') || {}, connectors: connectors().map(({ path, ...c }) => ({ ...c, available: !!path })), runtime: { memoryMB: Math.round(process.memoryUsage().rss / 1048576), version: VERSION, ...runner.status(), lastSeq: store.lastSeq() } };
         return send(res, 200, out);
       }
       if (get && p === '/api/models') { masterOnly(auth); return send(res, 200, await modelSuggestions(url.searchParams.get('provider') || '')); }
@@ -755,6 +812,7 @@ const handle = async (req, res) => {
       const gitGet = get ? p.match(/^\/api\/projects\/([a-zA-Z0-9-]+)\/(git|github)$/) : null;   // variável própria: `m` só é declarada mais abaixo
       if (gitGet) {
         masterOnly(auth); const pr = store.get('projects', gitGet[1]); if (!pr) throw new Error('Projeto não encontrado.');
+        if (gitGet[2] === 'github' && pr.area === 'Financeiro') return send(res, 200, { available: false, reason: 'Projetos Financeiro não consultam o GitHub.' });
         return send(res, 200, gitGet[2] === 'git' ? { ...(await gitInfo(pr.path)), projectId: pr.id, config: gitCfg() } : await githubInfo(pr.path));
       }
       if (get && p === '/api/economy') { masterOnly(auth); const report = usageReport(store); return send(res, 200, { report, suggestions: economySuggest(store, { ...economyCtx(), report }), canUndo: !!store.get('settings', 'economy:undo')?.items?.length, budget: runner.budget().tokens }); }
@@ -774,7 +832,7 @@ const handle = async (req, res) => {
       if (req.method === 'POST' && p === '/api/voice/transcribe') { masterOnly(auth); const key = apiLib.keyFor('groq'); if (!key) return send(res, 409, { error: 'Cadastre uma chave do Groq em Conexões › Biblioteca de APIs para a transcrição rápida.', fallback: true }); const mime = String(req.headers['content-type'] || ''); if (!audioExt(mime)) return send(res, 415, { error: 'Envie áudio (wav, webm, ogg, mp3 ou m4a).' }); const audio = await rawBody(req); const r = await transcribeGroq(audio, mime, { key, fetchFn: groqFetch }); return send(res, 200, r); }
       if (req.method === 'POST' && p === '/api/voice/native') { masterOnly(auth); const b = await body(req); voiceGlobal.native = ['listening', 'transcribing'].includes(b.state) ? b.state : ''; voiceGlobal.nativeAt = Date.now(); return send(res, 200, { ok: true }); }
       // Presença da tela do Code Room aberta NESTE computador (a bandeja usa para mostrar ou esconder o Nico de mesa).
-      if (req.method === 'POST' && p === '/api/presence') { masterOnly(auth); const b = await body(req); if (isLocal(ip)) Object.assign(screenPresence, { visible: !!b.visible, focused: !!b.focused, at: Date.now() }); return send(res, 200, { ok: true }); }
+      if (req.method === 'POST' && p === '/api/presence') { masterOnly(auth); const b = await body(req); if (directLocal) Object.assign(screenPresence, { visible: !!b.visible, focused: !!b.focused, at: Date.now() }); return send(res, 200, { ok: true }); }
       if (get && p === '/api/pulse') { masterOnly(auth); const ts = store.list('tasks').filter(t => t.project?.id !== ASSISTANT_PROJECT); const ap = approvals.pending(); return send(res, 200, { running: ts.filter(t => ['running', 'cancelling'].includes(t.status)).length, queued: ts.filter(t => ['queued', 'waiting_dependency'].includes(t.status)).length, approvals: ap.length, approval: ap[0] ? `${ap[0].agent || 'Nico'}: ${ap[0].title}` : '', tela: Date.now() - screenPresence.at < 25000 ? (!screenPresence.visible ? 'escondida' : screenPresence.focused ? 'frente' : 'visivel') : '', listening: !!voiceGlobal.id || voiceGlobal.native === 'listening', voice: voiceGlobal.native || (voiceGlobal.id ? 'listening' : ''), nico: assistant.s?.pending ? 'pensando' : '', name: assistant.s?.name || 'Nico' }); }
       if (get && p === '/api/voice/result') { masterOnly(auth); const r = voiceGlobal.results.get(String(url.searchParams.get('id') || '')); return send(res, 200, r ? { ready: true, text: r.text } : { ready: false, listening: !!voiceGlobal.id }); }
       // Terminais DENTRO do Code Room (pseudo-console do Windows + xterm.js na tela).
@@ -826,9 +884,9 @@ const handle = async (req, res) => {
       }
       if (get && p === '/api/browser/proxy-token') {
         const tp = Number(url.searchParams.get('port'));
-        if (!Number.isInteger(tp) || tp < 1024 || tp > 65535 || tp === port) throw new Error('Porta local inválida.');
+        if (!Number.isInteger(tp) || tp < 1024 || tp > 65535 || tp === port || tp === previewPort) throw new Error('Porta local inválida.');
         // direct: só para quem está no próprio computador; pelo celular a porta 127.0.0.1 seria a do aparelho.
-        const direct = auth === 'master' && isLocal(ip) && tp !== previewPort && await localPortFrameable(tp);
+        const direct = auth === 'master' && directLocal && await localPortFrameable(tp);
         return send(res, 200, { port: tp, proxyUrl: `/lp/${tp}/${mintToken(key, `lp:${tp}`)}/`, direct });
       }
       const pvGet = get ? p.match(/^\/api\/projects\/([a-zA-Z0-9-]+)\/preview-info$/) : null;
@@ -1052,7 +1110,7 @@ const handle = async (req, res) => {
         if (p.startsWith('/api/assistant/')) {
           masterOnly(auth); const a = p.slice('/api/assistant/'.length);
           if (a === 'brief') return send(res, 202, await assistant.brief({ provider: b.provider }));
-          if (a === 'ask') return send(res, 202, await assistant.ask(text(b.text, 4000), { origin: isLocal(ip) ? 'local' : 'remote', projectId: typeof b.projectId === 'string' ? b.projectId : null, screen: typeof b.screen === 'string' ? b.screen : '', extraDir: typeof b.extraDir === 'string' ? b.extraDir : null, readOnly: b.readOnly === true, projectRead: isLocal(ip) && b.readOnly === true && b.projectRead === true, image: typeof b.image === 'string' ? b.image : null }));
+          if (a === 'ask') return send(res, 202, await assistant.ask(text(b.text, 4000), { origin: directLocal ? 'local' : 'remote', projectId: typeof b.projectId === 'string' ? b.projectId : null, screen: typeof b.screen === 'string' ? b.screen : '', extraDir: directLocal && typeof b.extraDir === 'string' ? b.extraDir : null, readOnly: !directLocal || b.readOnly === true, projectRead: directLocal && b.readOnly === true && b.projectRead === true, image: typeof b.image === 'string' ? b.image : null }));
           if (a === 'reset') return send(res, 200, await assistant.reset());
           if (a === 'thread/new') return send(res, 200, await assistant.newThread({ projectId: typeof b.projectId === 'string' ? b.projectId : null }));
           if (a === 'thread/select') return send(res, 200, await assistant.selectThread(text(b.id, 40)));
@@ -1064,9 +1122,8 @@ const handle = async (req, res) => {
           if (a === 'autonomy') return send(res, 200, await assistant.setAutonomy(b.mode));
           if (a === 'name') return send(res, 200, await assistant.setName(b.name));
           if (a === 'apply') {
-            // Ações que executam no computador (abrir, terminal, pastas locais): só com o pedido vindo do próprio computador.
-            const local = isLocal(ip);
-            return send(res, 200, await assistant.apply(text(b.messageId, 80), Number(b.index), { guard: r => { if (!hostActionAllowed(r, { local })) throw Object.assign(new Error('Esta ação executa algo no computador e só pode ser aprovada nele.'), { status: 403 }); } }));
+            // Ações que executam no computador (abrir, terminal, pastas locais): só com o pedido vindo diretamente do próprio computador.
+            return send(res, 200, await assistant.apply(text(b.messageId, 80), Number(b.index), { guard: r => { if (!hostActionAllowed(r, { local: directLocal })) throw Object.assign(new Error('Esta ação executa algo no computador e só pode ser aprovada nele.'), { status: 403 }); } }));
           }
           if (a === 'dismiss') return send(res, 200, await assistant.dismiss(text(b.messageId, 80), Number(b.index)));
           if (a === 'cancel') return send(res, 200, await assistant.cancel());

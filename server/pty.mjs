@@ -13,7 +13,7 @@ const MAX_SESSIONS = 8, MAX_BUFFER = 512 * 1024;
 
 // Monta a linha de comando do programa que roda no terminal (o mesmo plano do terminal externo).
 export function commandLine(plan) {
-  const q = s => `"${String(s).replace(/"/g, '\\"')}"`;
+  const q = s => `"${String(s).replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, '$1$1')}"`;
   return [q(plan.ps), ...plan.inner.map(a => (/[\s"&']/.test(a) ? q(a) : a))].join(' ');
 }
 
@@ -26,19 +26,20 @@ export async function ensureHelper(binDir, { source = SOURCE, run = execFile } =
   // Compila num nome só deste processo e renomeia no fim: a pasta é compartilhada (vários serviços podem compilar juntos).
   const tmp = join(binDir, `cr-pty-${hash}-${process.pid}-${Date.now()}.exe`);
   const ps = join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-  const cmd = `Add-Type -TypeDefinition ([IO.File]::ReadAllText('${source.replace(/'/g, "''")}')) -OutputAssembly '${tmp.replace(/'/g, "''")}' -OutputType ConsoleApplication`;
-  await new Promise((ok, fail) => run(ps, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', cmd], { windowsHide: true, timeout: 120000 }, (err, _o, stderr) => err ? fail(new Error(`Não consegui preparar o terminal: ${String(stderr || err.message).slice(0, 300)}`)) : ok()));
+  const cmd = 'Add-Type -TypeDefinition ([IO.File]::ReadAllText($env:CR_PTY_SRC)) -OutputAssembly $env:CR_PTY_OUT -OutputType ConsoleApplication';
+  await new Promise((ok, fail) => run(ps, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', cmd], { windowsHide: true, timeout: 120000, env: { ...process.env, CR_PTY_SRC: source, CR_PTY_OUT: tmp } }, (err, _o, stderr) => err ? fail(new Error(`Não consegui preparar o terminal: ${String(stderr || err.message).slice(0, 300)}`)) : ok()));
   if (existsSync(tmp)) { try { renameSync(tmp, exe); } catch { try { unlinkSync(tmp); } catch {} } }   // outro processo chegou antes: usa o dele
   if (!existsSync(exe)) throw new Error('Não consegui preparar o terminal (o Windows não gerou o ajudante).');
   return exe;
 }
 
-const PS_EXE = join(process.env.SystemRoot || 'C:\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+const PS_EXE = join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+const REG_EXE = join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'reg.exe');
 const HOST_SCRIPT = "$ErrorActionPreference='Stop'; Add-Type -TypeDefinition ([IO.File]::ReadAllText($env:CR_PTY_SRC)); exit [CrPty]::Main(@($env:CR_PTY_COLS, $env:CR_PTY_ROWS, $env:CR_PTY_CWD, $env:CR_PTY_CMD))";
 // Smart App Control do Windows 11 aplicado (VerifiedAndReputablePolicyState = 1): executáveis novos sem assinatura são barrados.
 export function smartAppControlOn({ run = execFile } = {}) {
   if (process.platform !== 'win32') return Promise.resolve(false);
-  return new Promise(ok => run('reg.exe', ['query', String.raw`HKLM\SYSTEM\CurrentControlSet\Control\CI\Policy`, '/v', 'VerifiedAndReputablePolicyState'], { windowsHide: true, timeout: 5000 },
+  return new Promise(ok => run(REG_EXE, ['query', String.raw`HKLM\SYSTEM\CurrentControlSet\Control\CI\Policy`, '/v', 'VerifiedAndReputablePolicyState'], { windowsHide: true, timeout: 5000 },
     (err, out) => ok(!err && /VerifiedAndReputablePolicyState\s+REG_DWORD\s+0x1\b/i.test(String(out)))));
 }
 const frame = (type, payload) => { const b = Buffer.alloc(5 + payload.length); b[0] = type; b.writeInt32LE(payload.length, 1); payload.copy(b, 5); return b; };

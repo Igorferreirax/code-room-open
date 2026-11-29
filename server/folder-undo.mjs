@@ -17,7 +17,8 @@ function safeInside(realRoot, target, { mustExist = false } = {}) {
   let probe = full;
   while (!existsSync(probe) && dirname(probe) !== probe) probe = dirname(probe);
   if (!insideRoot(realRoot, realpathSync(probe))) throw new Error('Atalho aponta para fora da pasta autorizada.');
-  if (existsSync(full) && lstatSync(full).isSymbolicLink()) throw new Error('Links simbólicos não são alterados.');
+  let stLink = false; try { stLink = lstatSync(full).isSymbolicLink(); } catch {}
+  if (stLink) throw new Error('Links simbólicos não são alterados.');
   if (mustExist && !existsSync(full)) throw new Error('Arquivo não encontrado.');
   return full;
 }

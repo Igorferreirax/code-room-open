@@ -44,7 +44,7 @@ export function addEntry(store, project, input) {
 
 export function balances(store, projectId) {
   const rows = store.list('ledger').filter(e => e.projectId === projectId);
-  const byAccount = {}, byCategory = {};
+  const byAccount = Object.create(null), byCategory = Object.create(null);
   let total = 0;
   for (const e of rows) { total += e.amountCents; byAccount[e.account] = (byAccount[e.account] || 0) + e.amountCents; byCategory[e.category] = (byCategory[e.category] || 0) + e.amountCents; }
   return { entries: rows.length, totalCents: total, byAccountCents: byAccount, byCategoryCents: byCategory, currency: 'BRL' };

@@ -34,7 +34,7 @@ export function buildZip(entries = [], now = new Date()) {
   const { dosDate, dosTime } = dosDateTime(now);
 
   for (const e of entries) {
-    const cleanName = String(e.name || '').replace(/\\/g, '/').replace(/^\/+/, '').replace(/\.\.(\/|$)/g, '');
+    const cleanName = String(e.name || '').replace(/\\/g, '/').split('/').filter(seg => seg && seg !== '.' && seg !== '..' && !seg.includes(':')).join('/');
     if (!cleanName) continue;
     const nameBuf = Buffer.from(cleanName, 'utf8');
     const raw = Buffer.isBuffer(e.data) ? e.data : Buffer.from(String(e.data ?? ''), 'utf8');

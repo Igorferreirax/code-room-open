@@ -5,9 +5,11 @@ import { isAbsolute, resolve, sep } from 'node:path';
 // Versionamento do projeto com o Git que a pessoa já tem. Sem guardar chave nem senha: usa o login do próprio Git/GitHub CLI.
 // O Code Room só LÊ (branch, alterações, commits, PRs) e, se a pessoa pedir, FAZ COMMITS LOCAIS dos arquivos de uma entrega.
 // Nunca faz push, nunca mexe em remoto, nunca apaga nada.
+const NULL_DEV = process.platform === 'win32' ? 'NUL' : '/dev/null';
+const SAFE_GIT = ['-c', 'core.fsmonitor=false', '-c', `core.hooksPath=${NULL_DEV}`, '-c', 'safe.bareRepository=explicit'];
 const run = (cmd, cwd, args, timeout = 15000) => new Promise((ok, no) => execFile(cmd, args, { cwd, windowsHide: true, timeout, maxBuffer: 2 * 1024 * 1024, env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' } },
   (e, out, err) => e ? no(Object.assign(new Error(String(err || e.message).trim().slice(0, 300)), { code: e.code })) : ok(String(out))));
-const git = (cwd, args, timeout) => run('git', cwd, args, timeout);
+const git = (cwd, args, timeout) => run('git', cwd, [...SAFE_GIT, ...args], timeout);
 const same = (a, b) => resolve(a).toLowerCase() === resolve(b).toLowerCase();
 
 // Tira usuário e senha de um endereço de remoto e devolve o link da página no GitHub, quando for de lá.
@@ -59,7 +61,7 @@ export async function commitFiles(path, files, message) {
   await git(path, ['add', '--', ...ok], 30000);
   const staged = (await git(path, ['diff', '--cached', '--name-only', '--', ...ok], 15000)).trim();
   if (!staged) throw new Error('Nada para commitar: os arquivos não mudaram ou estão no .gitignore.');
-  await git(path, ['commit', '-m', msg, '--', ...ok], 30000);
+  await git(path, ['commit', '--no-verify', '-m', msg, '--', ...ok], 30000);
   const hash = (await git(path, ['rev-parse', '--short', 'HEAD'], 8000)).trim();
   return { hash, files: staged.split(/\r?\n/).filter(Boolean) };
 }
@@ -71,5 +73,6 @@ export async function githubInfo(path) {
   catch (e) { return { available: false, reason: /ENOENT/.test(e.code || '') || /not recognized|n[aã]o [ée] reconhecido/i.test(e.message) ? 'O GitHub CLI (gh) não está instalado.' : /auth|login/i.test(e.message) ? 'O GitHub CLI não está logado (rode "gh auth login").' : /repo|remote|GraphQL|not a git/i.test(e.message) ? 'Este projeto não tem um repositório no GitHub vinculado.' : 'Não foi possível consultar o GitHub agora.' }; }
   try { runs = JSON.parse(await run('gh', path, ['run', 'list', '--limit', '3', '--json', 'name,status,conclusion,url,headBranch'], 20000)); } catch {}
   const clip = (s, n) => String(s ?? '').slice(0, n);
-  return { available: true, prs: list.map(p => ({ number: p.number, title: clip(p.title, 120), state: p.state, url: clip(p.url, 200), branch: clip(p.headRefName, 60) })), runs: runs.map(r => ({ name: clip(r.name, 80), status: r.status, conclusion: r.conclusion || null, url: clip(r.url, 200), branch: clip(r.headBranch, 60) })) };
+  const httpsUrl = u => { const s = clip(u, 200); return /^https:\/\//i.test(s) ? s : ''; };
+  return { available: true, prs: list.map(p => ({ number: p.number, title: clip(p.title, 120), state: p.state, url: httpsUrl(p.url), branch: clip(p.headRefName, 60) })), runs: runs.map(r => ({ name: clip(r.name, 80), status: r.status, conclusion: r.conclusion || null, url: httpsUrl(r.url), branch: clip(r.headBranch, 60) })) };
 }
