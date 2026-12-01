@@ -36,7 +36,7 @@ jobs:
           if (-not (Get-ChildItem dist -Filter '*-Setup.exe')) { throw 'Setup.exe não foi gerado.' }
       - name: Guardar Setup.exe sem assinatura
         id: sem-assinatura
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: setup-sem-assinatura
           path: dist/*-Setup.exe
@@ -65,7 +65,7 @@ jobs:
         shell: pwsh
         run: powershell -ExecutionPolicy Bypass -File installer/sums.ps1
       - name: Guardar pacotes
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: pacotes
           path: dist/*
